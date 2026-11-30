@@ -285,6 +285,24 @@ volumen/mute/solo/master, intercambio, fijar, archivo ausente. Los chequeos "¿l
 - Regresión: `BoardProbe` 27 (tipos, filtro del diálogo, predicados, run-once, ausente). Lo visual y que
   no aparezca una ventana de VLC NO tienen prueba automática.
 
+**Onda en el track (solo audio)** — reglas puras en `Media/WaveformMath.cs`, proceso en
+`Media/WaveformExtractor.cs`. `ffmpeg -v error -nostdin -i <src> -vn -sn -dn -ac 1 -ar 8000 -f s16le -`
+con el ffmpeg EMPAQUETADO (`PingPongRenderer.BundledFfmpeg`, nunca PATH; sin él, timeline lisa).
+- stdout se lee como STREAM binario a pedazos (nunca a string): `Accumulator` guarda un pico abs por bloque
+  de 10 ms (tolera muestras partidas entre lecturas; ⚠ `Abs` por `int`, `short.MinValue` desborda) y al
+  final reparte en ≤ 1500 tramos por MÁXIMO (un golpe corto no se promedia) y normaliza al pico.
+- Todo fuera del hilo de UI (`Task.Run` + `ConfigureAwait(false)`), dos ffmpeg a la vez como mucho,
+  cancelar = matar ffmpeg (Unload/cambio de clip). Caché en MEMORIA por (ruta en mayúsculas, mtime): swap,
+  fijar y re-vincular no re-decodifican. Errores (archivo sin audio, ffmpeg caído) → `ampz-crash.log`
+  `[waveform]` + DiagLog `waveform error`, timeline lisa. DiagLog `waveform <título> N picos Xms`.
+- `SectorNode.Waveform` (solo lectura, se asigna en el hilo de UI) → `LoopTimeline.Peaks` **OneWay** (⚠ la
+  misma regla que `PositionMs`: nunca valor local). Se dibuja un `Path` entre el riel y la zona (la zona
+  es translúcida y la tiñe), una columna por píxel, `StreamGeometry` congelada rearmada SOLO si cambian
+  los picos o el ancho (Relayout corre ~30 veces por segundo). Escala = clip entero, como `MsToX`.
+- Regresión: `BoardProbe` 28 (puro), `tools/PingPongProbe` 6–7 (ffmpeg real: forma, caché, cancelar,
+  archivo sin audio); `dotnet run --project tools/PingPongProbe -- --waveform <archivo>` imprime la onda.
+  El dibujo NO tiene prueba automática.
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -527,7 +545,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 |---|---|
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `Slideshow` |
-| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect` |
+| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor` |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
@@ -535,8 +553,8 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio), `RestartProbe` (reinicio
-  del loop, toca VLC), `PingPongProbe` (ffmpeg real). `WarmupProbe` **mide**, no testea.
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura), `RestartProbe` (reinicio
+  del loop, toca VLC), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.

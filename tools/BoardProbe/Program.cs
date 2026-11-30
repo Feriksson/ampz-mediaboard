@@ -45,6 +45,7 @@ internal static class Program
         EfectoDeFotoSeGuardaYViaja();
         FondoDesenfocadoSoloConEfecto();
         AudioEsUnTipoReproducibleSinPingPong();
+        OndaReducePicosSinPerderGolpes();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1095,6 +1096,60 @@ internal static class Program
         var ausente = new SectorNode();
         ausente.MarkMissing(@"C:\no-existe\tema.mp3");
         Check("un audio AUSENTE cuenta para el solo (su silencio viaja)", ausente.HasAudio);
+    }
+
+    private static void OndaReducePicosSinPerderGolpes()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 28. ONDA DEL TRACK: PICOS PUROS (SIN FFMPEG) ===");
+
+        var dos = WaveformMath.Bucket([0.1f, 0.9f, 0.2f, 0.3f], 2);
+        Check("bucket toma el MAXIMO de cada tramo", dos.SequenceEqual([0.9f, 0.3f]));
+        Check("menos valores que tramos: no inventa puntos", WaveformMath.Bucket([0.4f, 0.2f], 1500).Length == 2);
+        Check("vacio da vacio", WaveformMath.Bucket([], 1500).Length == 0);
+
+        // Un golpe aislado en 1501 valores tiene que sobrevivir a la reduccion a 1500.
+        var muchos = new float[1501];
+        muchos[777] = 1f;
+        var reducidos = WaveformMath.Bucket(muchos, 1500);
+        Check("1501 en 1500: 1500 tramos y el golpe aislado se conserva", reducidos.Length == 1500 && reducidos.Max() == 1f);
+
+        Check("normaliza al pico mas alto", WaveformMath.Normalize([0.25f, 0.5f]).SequenceEqual([0.5f, 1f]));
+        Check("todo silencio queda en ceros (sin dividir por cero)", WaveformMath.Normalize([0f, 0f]).All(v => v == 0f));
+
+        // PCM s16le: 80 muestras a la mitad, 80 en silencio, 80 al minimo (-32768).
+        static byte[] Pcm(params (short valor, int n)[] tramos)
+        {
+            var bytes = new List<byte>();
+            foreach (var (valor, n) in tramos)
+                for (var i = 0; i < n; i++) { bytes.Add((byte)(valor & 0xFF)); bytes.Add((byte)((valor >> 8) & 0xFF)); }
+            return bytes.ToArray();
+        }
+        var pcm = Pcm((16384, 80), (0, 80), (short.MinValue, 80));
+
+        var deUna = new WaveformMath.Accumulator();
+        deUna.Add(pcm);
+        var picos = deUna.Finish();
+        Check($"un pico por bloque de 10 ms, normalizado (dio {string.Join(" ", picos)})",
+            picos.Length == 3 && Math.Abs(picos[0] - 0.5f) < 0.001 && picos[1] == 0f && picos[2] == 1f);
+        Check("short.MinValue no desborda el Abs (vale 1, no negativo)", picos[2] == 1f);
+        Check("cuenta las muestras", deUna.Samples == 240);
+
+        // El pipe entrega pedazos de cualquier largo: de a un byte, cada muestra queda partida.
+        var deAUno = new WaveformMath.Accumulator();
+        foreach (var b in pcm) deAUno.Add([b]);
+        Check("PCM partido a mitad de muestra da lo mismo", deAUno.Finish().SequenceEqual(picos) && deAUno.Samples == 240);
+
+        var args = WaveformMath.BuildArguments(@"C:\m\tema con espacios.flac");
+        Check("ffmpeg: el path va como UN argumento", args.Contains(@"C:\m\tema con espacios.flac"));
+        Check("ffmpeg: solo audio, mono, 8 kHz, s16le por stdout",
+            args.Contains("-vn") && string.Join(" ", args).Contains("-ac 1 -ar 8000 -f s16le") && args[^1] == "-");
+
+        var t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        Check("clave: misma ruta sin distinguir mayusculas = mismo archivo",
+            WaveformMath.CacheKey(@"C:\M\Tema.MP3", t) == WaveformMath.CacheKey(@"c:\m\tema.mp3", t));
+        Check("clave: archivo modificado = otra onda",
+            WaveformMath.CacheKey(@"C:\m\tema.mp3", t) != WaveformMath.CacheKey(@"C:\m\tema.mp3", t.AddSeconds(1)));
     }
 
     /// <summary>Fraccion del board que ocupa una hoja: el producto de los ratios hasta la raiz.</summary>

@@ -378,6 +378,10 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         LoopStartMs = 0;
         LoopEndMs = 0;
         OnPropertyChanged(nameof(HasMedia));
+
+        // La onda del track: solo audio por ahora. Corre aparte y llega cuando llega; el clip
+        // suena desde ya con la timeline lisa.
+        if (kind == MediaKind.Audio) RequestWaveform(path);
     }
 
     /// <summary>
@@ -656,6 +660,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         // Una generación en curso para el clip que se va se MATA: nadie va a mirar su resultado.
         CancelPingPong();
         CancelRunOnce();
+        CancelWaveform();
+        Waveform = null;
 
         var player = Player;
 
@@ -1234,6 +1240,71 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     {
         _runOnce = RunOnceState.None;
         _runOnceAwaitOpen = false;
+    }
+
+    #endregion
+
+    #region Onda del track (audio)
+
+    private float[]? _waveform;
+
+    /// <summary>
+    /// Picos 0..1 del archivo ORIGINAL, repartidos parejo sobre <see cref="DurationMs"/> (los dibuja
+    /// LoopTimeline, bindeado OneWay). null = sin onda: no es audio, todavía se está calculando, no
+    /// hay ffmpeg o falló — en todos esos casos la timeline queda lisa, que es lo de siempre.
+    /// Solo lectura desde afuera: la decide el nodo. Se asigna siempre en el hilo de UI (el await de
+    /// <see cref="LoadWaveformAsync"/> vuelve al Dispatcher), así que el binding la ve sin saltos de hilo.
+    /// </summary>
+    public float[]? Waveform
+    {
+        get => _waveform;
+        private set => SetProperty(ref _waveform, value);
+    }
+
+    private CancellationTokenSource? _wfCts;
+
+    private void RequestWaveform(string path)
+    {
+        CancelWaveform();
+        if (!WaveformExtractor.IsAvailable) return;
+        _wfCts = new CancellationTokenSource();
+        _ = LoadWaveformAsync(path, _wfCts.Token);
+    }
+
+    /// <summary>
+    /// Cambio de clip, vaciado o cierre: la decodificación en curso se MATA (ffmpeg incluido), igual
+    /// que la del ping-pong. Nadie va a mirar esa onda.
+    /// </summary>
+    private void CancelWaveform()
+    {
+        if (_wfCts is null) return;
+        _wfCts.Cancel();
+        _wfCts.Dispose();
+        _wfCts = null;
+    }
+
+    private async Task LoadWaveformAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var peaks = await WaveformExtractor.GetOrCreateAsync(path, ct);
+
+            // El sector pudo cambiar de clip mientras ffmpeg trabajaba.
+            if (ct.IsCancellationRequested || MediaPath != path) return;
+            Waveform = peaks;
+            DiagLog.Write($"waveform {Title} {peaks.Length} picos {clock.ElapsedMilliseconds}ms");
+        }
+        catch (OperationCanceledException)
+        {
+            // Otro clip, vaciado o cierre. No es un error.
+        }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return;
+            // Sin onda no se rompe nada: timeline lisa y el porqué en ampz-crash.log + DiagLog.
+            WaveformExtractor.LogFailure(path, ex);
+        }
     }
 
     #endregion

@@ -419,6 +419,7 @@
                 <ctl:LoopTimeline x:Name="Timeline" Grid.Row="1" Margin="0,2,0,0"
                                   DurationMs="{Binding DurationMs, Mode=OneWay}"
                                   PositionMs="{Binding PositionMs, Mode=OneWay}"
+                                  Peaks="{Binding Waveform, Mode=OneWay}"
                                   LoopStartMs="{Binding LoopStartMs, Mode=TwoWay}"
                                   LoopEndMs="{Binding LoopEndMs, Mode=TwoWay}" />
             </Grid>

@@ -17,6 +17,9 @@ using AmpzMediaBoard.Media;
 //
 //   dotnet run --project tools/PingPongProbe            (usa third_party/ffmpeg/ffmpeg.exe)
 //   dotnet run --project tools/PingPongProbe -- <ffmpeg.exe>
+//   dotnet run --project tools/PingPongProbe -- --waveform <audio>   (solo imprime la onda de ese archivo)
+//
+// Los casos 6–7 prueban la ONDA del track (WaveformExtractor) con el mismo ffmpeg.
 
 internal static class Program
 {
@@ -25,6 +28,21 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        // Modo suelto: la onda de un archivo cualquiera, para mirarla a mano (humo de la feature).
+        if (args is ["--waveform", var audioFile])
+        {
+            _ffmpeg = FindBundledFfmpeg() ?? "";
+            var picos = WaveformExtractor.GetOrCreateAsync(audioFile, CancellationToken.None, _ffmpeg).GetAwaiter().GetResult();
+            Console.WriteLine($"{picos.Length} picos, min {picos.Min():0.000}, max {picos.Max():0.000}, promedio {picos.Average():0.000}");
+            const int tramos = 12;
+            for (var t = 0; t < tramos; t++)
+            {
+                var tramo = picos.Skip(t * picos.Length / tramos).Take(picos.Length / tramos).DefaultIfEmpty(0f).Average();
+                Console.WriteLine($"  {t * 100 / tramos,3}% {new string('#', (int)Math.Round(tramo * 40))}");
+            }
+            return 0;
+        }
+
         _ffmpeg = args.Length > 0 ? args[0] : FindBundledFfmpeg() ?? "";
         if (!File.Exists(_ffmpeg))
         {
@@ -51,6 +69,8 @@ internal static class Program
         CacheDevuelveElMismoSinGenerar(src720, cache);
         CancelarMataFfmpegYNoDejaBasura(src1080, cache);
         FallaDeFfmpegNoDejaBasura(work, cache);
+        OndaDeUnAudioReal(work);
+        OndaCancelarYFallar(work);
 
         Console.WriteLine();
         Console.WriteLine(_fallas == 0 ? "=== TODO OK ===" : $"=== {_fallas} FALLA(S) ===");
@@ -192,6 +212,66 @@ internal static class Program
         Check("falla con InvalidOperationException (no cuelga, no voltea nada)", error is not null);
         var key = PingPongMath.CacheKey(trucho, File.GetLastWriteTimeUtc(trucho), 0, 3000);
         Check("no queda archivo", !File.Exists(Path.Combine(cache, key + ".mkv")) && !File.Exists(Path.Combine(cache, key + ".partial.mkv")));
+    }
+
+    private static void OndaDeUnAudioReal(string work)
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 6. ONDA: AUDIO REAL (FUERTE / SILENCIO / SUAVE) ===");
+        // 3 s a volumen 1, 3 s de silencio, 3 s a 0,25. Si la onda sale plana, o al revés, se ve.
+        var src = Path.Combine(work, "onda.flac");
+        Ffmpeg($"-v error -y -f lavfi -i sine=f=440:d=9 -af \"volume='if(lt(t,3),1,if(lt(t,6),0,0.25))':eval=frame\" \"{src}\"");
+
+        var reloj = Stopwatch.StartNew();
+        var picos = WaveformExtractor.GetOrCreateAsync(src, CancellationToken.None, _ffmpeg).GetAwaiter().GetResult();
+        Console.WriteLine($"  {picos.Length} picos en {reloj.ElapsedMilliseconds} ms");
+        double Prom(int desde, int hasta) => picos.Skip(desde).Take(hasta - desde).Average();
+        var n = picos.Length;
+        var fuerte = Prom(n / 30, n / 3 - n / 30);              // lejos de los bordes de cada tramo
+        var silencio = Prom(n / 3 + n / 30, 2 * n / 3 - n / 30);
+        var suave = Prom(2 * n / 3 + n / 30, n - n / 30);
+        Console.WriteLine($"  promedio fuerte {fuerte:0.000}, silencio {silencio:0.000}, suave {suave:0.000}");
+        Check("un pico por bloque de 10 ms (9 s = 900 bloques, menos que los 1500 tramos)", n == 900);
+        Check("normalizado: el máximo es 1", Math.Abs(picos.Max() - 1f) < 0.001);
+        Check("no es plana: fuerte > suave > silencio", fuerte > 0.9 && suave is > 0.15 and < 0.35 && silencio < 0.01);
+
+        reloj.Restart();
+        var otra = WaveformExtractor.GetOrCreateAsync(src, CancellationToken.None, _ffmpeg).GetAwaiter().GetResult();
+        Check($"segunda vez sale del caché en memoria ({reloj.ElapsedMilliseconds} ms < 50, mismo arreglo)",
+            ReferenceEquals(otra, picos) && reloj.ElapsedMilliseconds < 50);
+    }
+
+    private static void OndaCancelarYFallar(string work)
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 7. ONDA: CANCELAR MATA FFMPEG; ARCHIVO SIN AUDIO FALLA CONTROLADO ===");
+        // Largo para que siga decodificando al cancelar (10 min de ruido, wav sin comprimir).
+        var largo = Path.Combine(work, "largo.wav");
+        Ffmpeg($"-v error -y -f lavfi -i anoisesrc=d=600:r=48000 -ac 2 \"{largo}\"");
+        using var cts = new CancellationTokenSource();
+        var tarea = WaveformExtractor.GetOrCreateAsync(largo, cts.Token, _ffmpeg);
+        Thread.Sleep(150);
+        var vivoAntes = FfmpegVivos();
+        var reloj = Stopwatch.StartNew();
+        cts.Cancel();
+        var cancelada = false;
+        try { tarea.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { cancelada = true; }
+        var tardo = reloj.ElapsedMilliseconds;
+        Thread.Sleep(300);
+        Console.WriteLine($"  ffmpeg vivos antes: {vivoAntes}, después: {FfmpegVivos()}, volvió en {tardo} ms");
+        Check("estaba decodificando al cancelar", vivoAntes > 0);
+        Check("cancelar tira OperationCanceledException", cancelada);
+        Check($"vuelve en el acto ({tardo} ms < 500)", tardo < 500);
+        Check("no queda ningún ffmpeg nuestro vivo", FfmpegVivos() == 0);
+
+        var mudo = Path.Combine(work, "mudo.mp4");
+        Ffmpeg($"-v error -y -f lavfi -i testsrc2=size=320x240:rate=10 -t 2 -c:v mpeg4 \"{mudo}\"");
+        string? error = null;
+        try { WaveformExtractor.GetOrCreateAsync(mudo, CancellationToken.None, _ffmpeg).GetAwaiter().GetResult(); }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        Console.WriteLine($"  error: {error?.Split('\n')[0]}");
+        Check("sin pista de audio: InvalidOperationException (timeline lisa, no voltea nada)", error is not null);
     }
 
     #region Ayudas
