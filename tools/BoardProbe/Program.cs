@@ -44,6 +44,7 @@ internal static class Program
         SlideshowRecorreYGuardaSoloElIntervalo();
         EfectoDeFotoSeGuardaYViaja();
         FondoDesenfocadoSoloConEfecto();
+        AudioEsUnTipoReproducibleSinPingPong();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1058,6 +1059,42 @@ internal static class Program
         Check("vertical: manda el ALTO", Math.Abs(3000 * PhotoEffects.BackdropScale(1000, 3000) - PhotoEffects.BackdropPixels) < 0.001);
         Check("una foto ya chica no se agranda", PhotoEffects.BackdropScale(50, 40) == 1.0);
         Check("tamano invalido da 1", PhotoEffects.BackdropScale(0, 0) == 1.0);
+    }
+
+    private static void AudioEsUnTipoReproducibleSinPingPong()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 27. AUDIO: TIPO PROPIO, REPRODUCIBLE, SIN PING-PONG ===");
+
+        var extensiones = new[] { ".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif", ".ac3", ".mka", ".ape", ".wv" };
+        var noAudio = extensiones.Where(e => MediaKinds.FromPath(@"C:\m\pista" + e) != MediaKind.Audio).ToList();
+        Check($"todas las extensiones de audio dan Audio (fallan: {string.Join(" ", noAudio)})", noAudio.Count == 0);
+        Check("la extension no distingue mayusculas (.MP3)", MediaKinds.FromPath(@"C:\m\PISTA.MP3") == MediaKind.Audio);
+        Check("video e imagen no cambian", MediaKinds.FromPath("a.mp4") == MediaKind.Video &&
+                                           MediaKinds.FromPath("a.gif") == MediaKind.Video &&
+                                           MediaKinds.FromPath("a.png") == MediaKind.Image);
+        Check("MIDI queda afuera (sin soundfont VLC no lo toca)", !MediaKinds.IsSupported("a.mid"));
+        Check("un audio se acepta en un sector", MediaKinds.IsSupported("a.flac"));
+
+        var filtro = MediaKinds.DialogFilter;
+        var grupos = filtro.Split('|');
+        var media = grupos[1];
+        var audio = Array.IndexOf(grupos, "Audio") is var i and >= 0 ? grupos[i + 1] : "";
+        Check("el dialogo tiene un grupo Audio con todas las extensiones",
+            extensiones.All(e => audio.Split(';').Contains("*" + e)));
+        Check("el grupo Media (todos) tambien las incluye", extensiones.All(e => media.Split(';').Contains("*" + e)));
+
+        Check("audio y video son reproducibles; imagen y vacio no",
+            MediaKinds.IsPlayable(MediaKind.Audio) && MediaKinds.IsPlayable(MediaKind.Video) &&
+            !MediaKinds.IsPlayable(MediaKind.Image) && !MediaKinds.IsPlayable(MediaKind.None));
+        Check("ping-pong: solo video (el generado es mudo)",
+            MediaKinds.SupportsPingPong(MediaKind.Video) && !MediaKinds.SupportsPingPong(MediaKind.Audio));
+        Check("correr una vez alcanza al audio con player", RunOnce.IsTarget(MediaKind.Audio, hasPlayer: true, frozen: false));
+        Check("efecto de foto: nunca en audio", !PhotoEffects.ShowsBackdrop(MediaKind.Audio, PhotoEffect.KenBurns));
+
+        var ausente = new SectorNode();
+        ausente.MarkMissing(@"C:\no-existe\tema.mp3");
+        Check("un audio AUSENTE cuenta para el solo (su silencio viaja)", ausente.HasAudio);
     }
 
     /// <summary>Fraccion del board que ocupa una hoja: el producto de los ratios hasta la raiz.</summary>

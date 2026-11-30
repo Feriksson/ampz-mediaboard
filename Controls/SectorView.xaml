@@ -205,13 +205,32 @@
                            Source="{Binding ImageSource}" />
                 </Grid>
 
+                <!-- ══ Audio: ícono + nombre ══
+                     Un audio no tiene imagen que mostrar. El VideoView queda COLAPSADO (airspace: es
+                     un HWND y taparía esto) y VLC arranca con ":no-video" (SectorNode.NewMediaAt), así
+                     que no hay vout ni ventana propia. Lo muestra SectorView.SyncRender.
+                     ⚠ U+266B VERIFICADO con GlyphTypeface: existe en "Segoe UI Symbol" y NO en
+                     "Segoe UI" (saldría TOFU, el error que ya se pagó con la carpeta). -->
+                <Border x:Name="AudioCard" Visibility="Collapsed" Background="#12121A"
+                        AutomationProperties.AutomationId="AudioCard">
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="12">
+                        <TextBlock Text="&#x266B;" FontFamily="Segoe UI Symbol" FontSize="34"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource AccentBrush}" Opacity="0.8" />
+                        <TextBlock Text="{Binding Title}" Margin="0,8,0,0" FontSize="12"
+                                   HorizontalAlignment="Center" TextAlignment="Center"
+                                   TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource TextBrush}" />
+                    </StackPanel>
+                </Border>
+
                 <!-- Estado vacío: no es decoración, es la única pista de CÓMO se usa la app. -->
                 <Border x:Name="EmptyHint" BorderThickness="1.5" CornerRadius="4" Margin="10"
                         BorderBrush="{DynamicResource HintBorderBrush}">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock Text="&#x2B07;" FontSize="26" HorizontalAlignment="Center"
                                    Foreground="{DynamicResource HintBrush}" />
-                        <TextBlock Text="Arrastrá un video o una imagen" Margin="0,6,0,0"
+                        <TextBlock Text="Arrastrá un video, un audio o una imagen" Margin="0,6,0,0"
                                    Foreground="{DynamicResource HintBrush}" FontSize="12" />
                     </StackPanel>
                 </Border>
@@ -277,13 +296,16 @@
             </Grid>
 
             <!-- ══ Transporte + zona de loop ══
-                 Solo aparece con video cargado: una imagen no tiene nada que reproducir. -->
+                 Solo aparece con video o audio cargado: una imagen no tiene nada que reproducir. -->
             <Grid x:Name="Transport" Grid.Row="2" Margin="6,4,6,6">
                 <Grid.Style>
                     <Style TargetType="Grid">
                         <Setter Property="Visibility" Value="Collapsed" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding Kind}" Value="{x:Static media:MediaKind.Video}">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Kind}" Value="{x:Static media:MediaKind.Audio}">
                                 <Setter Property="Visibility" Value="Visible" />
                             </DataTrigger>
                         </Style.Triggers>

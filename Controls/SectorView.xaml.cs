@@ -159,6 +159,12 @@ public partial class SectorView : UserControl
         // esperando justo este momento. Ver StartWhenSurfaceReady.
         Video.IsVisibleChanged += (_, e) => { if ((bool)e.NewValue) StartWhenSurfaceReady(); };
 
+        // Lo mismo para un AUDIO, cuya "superficie" es la tarjeta de ícono + nombre (el VideoView
+        // queda colapsado). Sin esto, un audio en una pestaña de fondo no arrancaría nunca al
+        // activarla: el IsVisibleChanged del VideoView no dispara si el VideoView está colapsado.
+        AudioCard.Loaded += (_, _) => StartWhenSurfaceReady();
+        AudioCard.IsVisibleChanged += (_, e) => { if ((bool)e.NewValue) StartWhenSurfaceReady(); };
+
         // La cabecera ARMA el arrastre, pero el movimiento se escucha en el SECTOR ENTERO.
         // ⚠ No es un detalle: WPF no captura el mouse al apretar, así que los eventos de
         // movimiento solo llegan al elemento que está DEBAJO del cursor. La cabecera mide ~24px
@@ -294,9 +300,13 @@ public partial class SectorView : UserControl
         switch (e.PropertyName)
         {
             case nameof(SectorNode.Player):
-            case nameof(SectorNode.Kind):
             case nameof(SectorNode.MissingPath):
                 SyncRender();
+                break;
+            // El tipo decide también el ⇄ (escondido para audio): por eso además SyncPingPong.
+            case nameof(SectorNode.Kind):
+                SyncRender();
+                SyncPingPong();
                 break;
             case nameof(SectorNode.PositionMs):
             case nameof(SectorNode.DurationMs):
@@ -332,7 +342,11 @@ public partial class SectorView : UserControl
     {
         var kind = _node?.Kind ?? MediaKind.None;
 
-        Video.MediaPlayer = _node?.Player;
+        // ⚠ El VideoView recibe el player SOLO si es video. Un audio corre sin superficie (con
+        // ":no-video", ver SectorNode.NewMediaAt): engancharlo a un VideoView colapsado no aporta
+        // nada y le daría a VLC un HWND escondido, justo lo que el bug 1 enseña a no hacer.
+        // (Load pone Kind ANTES que Player, así que al llegar el player nuevo el tipo ya está.)
+        Video.MediaPlayer = kind == MediaKind.Video ? _node?.Player : null;
 
         var missing = _node?.MissingPath;
 
@@ -343,6 +357,7 @@ public partial class SectorView : UserControl
         Video.Visibility = kind == MediaKind.Video && !_frozen ? Visibility.Visible : Visibility.Collapsed;
         FreezeVeil.Visibility = kind == MediaKind.Video && _frozen ? Visibility.Visible : Visibility.Collapsed;
         Still.Visibility = kind == MediaKind.Image ? Visibility.Visible : Visibility.Collapsed;
+        AudioCard.Visibility = kind == MediaKind.Audio ? Visibility.Visible : Visibility.Collapsed;
         SyncPhotoEffect();
 
         // "Vacío" y "falta el archivo" son estados DISTINTOS y se ven distinto: uno te invita a
@@ -433,6 +448,10 @@ public partial class SectorView : UserControl
 
         Video.Visibility = isVideo && !frozen ? Visibility.Visible : Visibility.Collapsed;
         FreezeVeil.Visibility = isVideo && frozen ? Visibility.Visible : Visibility.Collapsed;
+
+        // Un audio no tiene ventana que esconder (la tarjeta sigue a la vista), así que al
+        // descongelar no hay IsVisibleChanged que dispare su arranque pendiente: se pide acá.
+        if (!frozen && _node?.Kind == MediaKind.Audio) StartWhenSurfaceReady();
     }
 
     /// <summary>
@@ -607,7 +626,7 @@ public partial class SectorView : UserControl
     /// </summary>
     private void StartWhenSurfaceReady()
     {
-        if (_node?.Player is null || !Video.IsLoaded || !Video.IsVisible) return;
+        if (_node?.Player is null || !SurfaceReady()) return;
 
         var node = _node;
         // Action explícito: async void a propósito, para que una excepción de StartPending llegue
@@ -628,9 +647,21 @@ public partial class SectorView : UserControl
             // El sector pudo haber cambiado de contenido mientras esperábamos la vuelta del
             // Dispatcher (otro drop encima, o un cierre), o la pestaña pudo volver a segundo
             // plano. En cualquiera de los dos casos, no tocamos nada.
-            if (ReferenceEquals(_node, node) && Video.IsVisible) node.StartPending();
+            if (ReferenceEquals(_node, node) && SurfaceReady()) node.StartPending();
         }));
     }
+
+    /// <summary>
+    /// ¿Hay dónde arrancar? Video: el VideoView cargado y VISIBLE (bug 1). Audio: no hay HWND (el
+    /// VideoView queda colapsado y VLC corre con ":no-video"), así que la "superficie" es la
+    /// tarjeta de ícono + nombre: visible = pestaña activa, no tapado por una expansión. Mismo
+    /// invariante de fondo: nada decodifica en una pestaña que nadie mira. Y no congelado: durante
+    /// un arrastre de divisor la tarjeta sigue a la vista, pero arrancar ahí sería saltearse la
+    /// pausa del congelado (SetFrozen lo pide al soltar).
+    /// </summary>
+    private bool SurfaceReady() => _node?.Kind == MediaKind.Audio
+        ? AudioCard.IsLoaded && AudioCard.IsVisible && !_frozen
+        : Video.IsLoaded && Video.IsVisible;
 
     private const string MuteTip = "Silenciar · Shift+click: dejar solo este";
     private const string VolumeTip = "Volumen de este sector (el volumen general del board lo escala)";
@@ -655,6 +686,12 @@ public partial class SectorView : UserControl
         var node = _node;
         var available = PingPongRenderer.IsAvailable;
 
+        // Audio: el ⇄ no existe (el generado es mudo). Se ESCONDE en vez de deshabilitarse: no es
+        // "no disponible ahora", es que no aplica. Salvo que venga prendido (un .mboard editado a
+        // mano): ahí se muestra para poder apagarlo.
+        PingPongButton.Visibility = node is null || MediaKinds.SupportsPingPong(node.Kind) || node.PingPong
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         PingPongButton.IsEnabled = node is not null && (available || node.PingPong);
         PingPongButton.ToolTip = available
             ? "Loop ida y vuelta (sin sonido) · P"
