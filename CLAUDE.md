@@ -1,7 +1,7 @@
 # Ampz MediaBoard
 
 Board de media para Windows: la pantalla se **parte en sectores** (tipo tmux/OBS) y a cada uno se
-le arrastra un video o imagen. Cada video tiene play/pausa y una **zona de loop** con markers A/B.
+le arrastra un video, audio o imagen. Cada video tiene play/pausa y una **zona de loop** con markers A/B.
 Uso previsto: estudio/referencia, **2 a 8 sectores** (no VJ de 20 celdas: un MediaPlayer por sector
 y seek preciso se pagan en CPU). App hermana de `ampz desktop booster`, **sin código compartido**.
 
@@ -265,6 +265,44 @@ intervalo si corre el slideshow, si no 10 s) / Punch-in (108→100% + fundido, 6
 - Regresión: `BoardProbe` 25 (persistencia, snapshot, ciclo) y 26 (regla del fondo, escala). La animación
   y el fondo NO tienen prueba automática (humo a mano con capturas de la ventana).
 
+### Archivos de audio (`MediaKind.Audio`) — ♫ + nombre
+
+mp3, wav, flac, ogg/oga, opus, m4a (ALAC incluido), aac, wma, aiff/aif, ac3, mka, ape, wv (MIDI no: VLC
+lo toca solo con soundfont aparte). Mismo `MediaPlayer` que el video: transporte, zona de loop, run-once,
+volumen/mute/solo/master, intercambio, fijar, archivo ausente. Los chequeos "¿lo reproduce VLC?" van por
+`MediaKinds.IsPlayable` y "¿admite ⇄?" por `MediaKinds.SupportsPingPong` (solo video: el generado es
+`-an`). ⇄ y `P` no existen para audio (el botón se esconde, salvo que venga prendido para poder apagarlo);
+✨ sigue siendo solo imagen.
+- ⚠ **Airspace / superficie**: el `VideoView` queda **Collapsed** y NO recibe el player (`SyncRender`);
+  la vista es `AudioCard` (fondo oscuro + ♫ U+266B de "Segoe UI Symbol" verificado + `Title`). Para que
+  VLC no abra su ventana sin HWND (bug 1) **todo** Media de audio lleva `:no-video`
+  (`SectorNode.NewMediaAt`, por donde pasa todo arranque): sin pista de video no hay vout ni ventana,
+  aunque el archivo traiga portada como stream. `StartWhenSurfaceReady` usa `SurfaceReady()`: para
+  audio = `AudioCard` cargada, visible y no congelada (pestaña de fondo y tapados por expandir siguen
+  esperando); `SetFrozen(false)` lo re-pide. Sigue esperando `WhenReleased()` como el video.
+- `Remount` **saltea** el audio: no está atado a un HWND, partir/cerrar sectores no le corta el sonido.
+- Límite: arrastrar un divisor también pausa el audio (mismo `Freeze` del board).
+- Regresión: `BoardProbe` 27 (tipos, filtro del diálogo, predicados, run-once, ausente). Lo visual y que
+  no aparezca una ventana de VLC NO tienen prueba automática.
+
+**Onda en el track (solo audio)** — reglas puras en `Media/WaveformMath.cs`, proceso en
+`Media/WaveformExtractor.cs`. `ffmpeg -v error -nostdin -i <src> -vn -sn -dn -ac 1 -ar 8000 -f s16le -`
+con el ffmpeg EMPAQUETADO (`PingPongRenderer.BundledFfmpeg`, nunca PATH; sin él, timeline lisa).
+- stdout se lee como STREAM binario a pedazos (nunca a string): `Accumulator` guarda un pico abs por bloque
+  de 10 ms (tolera muestras partidas entre lecturas; ⚠ `Abs` por `int`, `short.MinValue` desborda) y al
+  final reparte en ≤ 1500 tramos por MÁXIMO (un golpe corto no se promedia) y normaliza al pico.
+- Todo fuera del hilo de UI (`Task.Run` + `ConfigureAwait(false)`), dos ffmpeg a la vez como mucho,
+  cancelar = matar ffmpeg (Unload/cambio de clip). Caché en MEMORIA por (ruta en mayúsculas, mtime): swap,
+  fijar y re-vincular no re-decodifican. Errores (archivo sin audio, ffmpeg caído) → `ampz-crash.log`
+  `[waveform]` + DiagLog `waveform error`, timeline lisa. DiagLog `waveform <título> N picos Xms`.
+- `SectorNode.Waveform` (solo lectura, se asigna en el hilo de UI) → `LoopTimeline.Peaks` **OneWay** (⚠ la
+  misma regla que `PositionMs`: nunca valor local). Se dibuja un `Path` entre el riel y la zona (la zona
+  es translúcida y la tiñe), una columna por píxel, `StreamGeometry` congelada rearmada SOLO si cambian
+  los picos o el ancho (Relayout corre ~30 veces por segundo). Escala = clip entero, como `MsToX`.
+- Regresión: `BoardProbe` 28 (puro), `tools/PingPongProbe` 6–7 (ffmpeg real: forma, caché, cancelar,
+  archivo sin audio); `dotnet run --project tools/PingPongProbe -- --waveform <archivo>` imprime la onda.
+  El dibujo NO tiene prueba automática.
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -387,6 +425,8 @@ viaja en un campo estático (`SectorView._dragSource`), no en el `DataObject` (C
 - La **cabecera** es drop target garantizado (el HWND puede tragarse el drop). No la saques.
 - Se toma un solo archivo (el primero soportado).
 - GIF va por VLC (`Media/MediaKind.cs`): el `Image` de WPF no anima.
+- Audio: lista propia en `MediaKinds` (ver "Archivos de audio"); el filtro del diálogo suma el grupo
+  "Audio" solo (`DialogFilter` se DERIVA de las listas: no escribirlo a mano).
 
 ---
 
@@ -505,7 +545,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 |---|---|
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `Slideshow` |
-| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect` |
+| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor` |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
@@ -513,8 +553,8 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto), `RestartProbe` (reinicio
-  del loop, toca VLC), `PingPongProbe` (ffmpeg real). `WarmupProbe` **mide**, no testea.
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura), `RestartProbe` (reinicio
+  del loop, toca VLC), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.

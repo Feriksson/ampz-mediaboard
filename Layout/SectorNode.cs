@@ -130,7 +130,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// <summary>Si está en false, el clip corre de punta a punta ignorando los markers.</summary>
     [ObservableProperty] private bool _loopEnabled = true;
 
-    /// <summary>El MediaPlayer de VLC. Uno por sector con video; null si el sector está vacío o tiene imagen.</summary>
+    /// <summary>El MediaPlayer de VLC. Uno por sector con video o audio; null si el sector está vacío o tiene imagen.</summary>
     [ObservableProperty] private MediaPlayer? _player;
 
     /// <summary>Fuente para los sectores de imagen. null si el sector no es una imagen.</summary>
@@ -290,14 +290,14 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             MidpointRounding.AwayFromZero);
 
     /// <summary>
-    /// ¿Este sector tiene (o tendría) audio? Video cargado, o un video AUSENTE: su silencio se
+    /// ¿Este sector tiene (o tendría) audio? Video o audio cargado, o uno AUSENTE: su silencio se
     /// persiste y viaja con el clip, así que el "solo" también lo tiene que alcanzar — al
     /// re-vincularlo tiene que volver callado, como el resto del board.
     /// Imágenes y sectores vacíos no suenan: tocarles el mute sería cambiar un estado invisible.
     /// </summary>
     public bool HasAudio =>
-        Kind == MediaKind.Video ||
-        (MissingPath is { } missing && MediaKinds.FromPath(missing) == MediaKind.Video);
+        MediaKinds.IsPlayable(Kind) ||
+        (MissingPath is { } missing && MediaKinds.IsPlayable(MediaKinds.FromPath(missing)));
 
     /// <summary>
     /// Empuja volumen y mute al reproductor.
@@ -378,6 +378,10 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         LoopStartMs = 0;
         LoopEndMs = 0;
         OnPropertyChanged(nameof(HasMedia));
+
+        // La onda del track: solo audio por ahora. Corre aparte y llega cuando llega; el clip
+        // suena desde ya con la timeline lisa.
+        if (kind == MediaKind.Audio) RequestWaveform(path);
     }
 
     /// <summary>
@@ -402,6 +406,14 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             var seconds = (startAtMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
             media.AddOption($":start-time={seconds}");
         }
+
+        // ⚠ Un AUDIO no tiene superficie: su VideoView está colapsado (el ícono + nombre ocupan
+        // el sector, ver SectorView). Si el archivo trae igual una pista de video (portada como
+        // stream en un .mka, un .ogg con Theora), VLC crearía un vout SIN HWND y abriría su
+        // ventana propia — el bug 1 por otra puerta. ":no-video" le saca la pista de video al
+        // input: no hay vout, no hay ventana, y el audio suena igual. Va acá porque TODO arranque
+        // pasa por este método (carga, relanzamiento del loop, correr una vez).
+        if (MediaKinds.FromPath(path) == MediaKind.Audio) media.AddOption(":no-video");
         return media;
     }
 
@@ -596,6 +608,9 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     public void Remount()
     {
         if (_pending is not null) return;
+        // ⚠ Solo VIDEO. Un audio no está atado a ningún HWND (arranca con ":no-video", ver
+        // NewMediaAt): sobrevive a la reconstrucción del layout tal cual, sin reabrir el archivo
+        // ni cortar el sonido. Re-montarlo sería un hipo audible por nada.
         if (Kind != MediaKind.Video || MediaPath is not { } path) return;
 
         // En ping-pong se re-monta EL GENERADO, desde el punto del generado donde iba: pasar por
@@ -645,6 +660,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         // Una generación en curso para el clip que se va se MATA: nadie va a mirar su resultado.
         CancelPingPong();
         CancelRunOnce();
+        CancelWaveform();
+        Waveform = null;
 
         var player = Player;
 
@@ -904,7 +921,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     public void Tick()
     {
         var player = Player;
-        if (player is null || Kind != MediaKind.Video) return;
+        if (player is null || !MediaKinds.IsPlayable(Kind)) return;
 
         // Congelado = el usuario está arrastrando un splitter. No se refresca la posición ni se
         // hace cumplir el loop: el clip está pausado y no hay nada que vigilar. Ver Freeze().
@@ -1227,6 +1244,71 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
 
     #endregion
 
+    #region Onda del track (audio)
+
+    private float[]? _waveform;
+
+    /// <summary>
+    /// Picos 0..1 del archivo ORIGINAL, repartidos parejo sobre <see cref="DurationMs"/> (los dibuja
+    /// LoopTimeline, bindeado OneWay). null = sin onda: no es audio, todavía se está calculando, no
+    /// hay ffmpeg o falló — en todos esos casos la timeline queda lisa, que es lo de siempre.
+    /// Solo lectura desde afuera: la decide el nodo. Se asigna siempre en el hilo de UI (el await de
+    /// <see cref="LoadWaveformAsync"/> vuelve al Dispatcher), así que el binding la ve sin saltos de hilo.
+    /// </summary>
+    public float[]? Waveform
+    {
+        get => _waveform;
+        private set => SetProperty(ref _waveform, value);
+    }
+
+    private CancellationTokenSource? _wfCts;
+
+    private void RequestWaveform(string path)
+    {
+        CancelWaveform();
+        if (!WaveformExtractor.IsAvailable) return;
+        _wfCts = new CancellationTokenSource();
+        _ = LoadWaveformAsync(path, _wfCts.Token);
+    }
+
+    /// <summary>
+    /// Cambio de clip, vaciado o cierre: la decodificación en curso se MATA (ffmpeg incluido), igual
+    /// que la del ping-pong. Nadie va a mirar esa onda.
+    /// </summary>
+    private void CancelWaveform()
+    {
+        if (_wfCts is null) return;
+        _wfCts.Cancel();
+        _wfCts.Dispose();
+        _wfCts = null;
+    }
+
+    private async Task LoadWaveformAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var peaks = await WaveformExtractor.GetOrCreateAsync(path, ct);
+
+            // El sector pudo cambiar de clip mientras ffmpeg trabajaba.
+            if (ct.IsCancellationRequested || MediaPath != path) return;
+            Waveform = peaks;
+            DiagLog.Write($"waveform {Title} {peaks.Length} picos {clock.ElapsedMilliseconds}ms");
+        }
+        catch (OperationCanceledException)
+        {
+            // Otro clip, vaciado o cierre. No es un error.
+        }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return;
+            // Sin onda no se rompe nada: timeline lisa y el porqué en ampz-crash.log + DiagLog.
+            WaveformExtractor.LogFailure(path, ex);
+        }
+    }
+
+    #endregion
+
     #region Ping-pong (loop ida y vuelta) — orquestación
 
     /// <summary>
@@ -1239,13 +1321,16 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// </summary>
     public void TogglePingPong()
     {
-        if (Kind != MediaKind.Video) return;
-
+        // Apagar se permite SIEMPRE: un .mboard editado a mano podría traerlo prendido en un
+        // audio, y el pedido tiene que poder sacarse.
         if (PingPong)
         {
             PingPong = false;
             return;
         }
+
+        // Solo video: el generado es mudo (-an), en un audio sería convertirlo en silencio.
+        if (!MediaKinds.SupportsPingPong(Kind)) return;
 
         // Sin ffmpeg no se prende: sería un pedido que nunca va a cumplirse. (Un board que YA lo
         // trae prendido de otra máquina lo conserva: ver PingPongStatus.Unavailable.)
@@ -1338,7 +1423,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// </summary>
     private void RequestPingPong(bool debounce)
     {
-        if (!PingPong || Kind != MediaKind.Video || MediaPath is null) return;
+        if (!PingPong || !MediaKinds.SupportsPingPong(Kind) || MediaPath is null) return;
 
         if (!PingPongRenderer.IsAvailable)
         {

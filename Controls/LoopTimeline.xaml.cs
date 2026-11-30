@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace AmpzMediaBoard.Controls;
 
@@ -78,6 +79,22 @@ public partial class LoopTimeline : UserControl
         nameof(LoopEndMs), typeof(double), typeof(LoopTimeline),
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnVisualPropertyChanged));
 
+    /// <summary>
+    /// Picos 0..1 de la onda del audio, repartidos parejo sobre el clip ENTERO (DurationMs). null o
+    /// vacío = timeline lisa, como siempre.
+    /// ⚠ Como PositionMs: OneWay, SIN BindsTwoWayByDefault, y NUNCA se le asigna un valor desde
+    /// adentro del control (mataría el binding para siempre, ver PositionMsProperty). Solo se lee.
+    /// </summary>
+    public static readonly DependencyProperty PeaksProperty = DependencyProperty.Register(
+        nameof(Peaks), typeof(float[]), typeof(LoopTimeline),
+        new FrameworkPropertyMetadata(null, OnVisualPropertyChanged));
+
+    public float[]? Peaks
+    {
+        get => (float[]?)GetValue(PeaksProperty);
+        set => SetValue(PeaksProperty, value);
+    }
+
     public double DurationMs
     {
         get => (double)GetValue(DurationMsProperty);
@@ -145,6 +162,8 @@ public partial class LoopTimeline : UserControl
 
         Canvas.SetLeft(Playhead, MsToX(PositionMs) - 1);
 
+        RebuildWave();
+
         // Sin clip cargado no hay nada que marcar: escondemos los markers en vez de dejarlos
         // amontonados en el cero, que se lee como un control roto.
         var visible = DurationMs > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -152,6 +171,64 @@ public partial class LoopTimeline : UserControl
         ThumbB.Visibility = visible;
         LoopRegion.Visibility = visible;
         Playhead.Visibility = visible;
+    }
+
+    /// <summary>Centro vertical de la onda: el del riel (Canvas.Top 14 + alto 10 / 2).</summary>
+    private const double WaveCenterY = 19;
+
+    /// <summary>Media altura máxima: de 10 a 28, más alta que el riel pero dentro del control (30).</summary>
+    private const double WaveHalfHeight = 9;
+
+    private float[]? _wavePeaks;
+    private int _waveWidth = -1;
+
+    /// <summary>
+    /// Rearma la onda SOLO si cambiaron los picos o el ancho: Relayout corre en cada tick del
+    /// playhead (~30 por segundo) y rehacer la geometría ahí sería tirar CPU por nada.
+    ///
+    /// Se reduce a UNA columna por píxel (máximo de los picos que caen en ella): con 1500 picos en
+    /// 300 px se dibujan 600 puntos y no 3000. Es un polígono simétrico (borde de arriba de izquierda
+    /// a derecha y el de abajo de vuelta), en una StreamGeometry CONGELADA: WPF la rasteriza y no la
+    /// vuelve a tocar mientras el playhead se mueve. Mapea lineal sobre todo el ancho = todo el clip,
+    /// que es la misma escala que MsToX (el archivo es el original: DurationMs es su duración).
+    /// </summary>
+    private void RebuildWave()
+    {
+        var peaks = Peaks;
+        var width = (int)Math.Round(Usable);
+        var show = peaks is { Length: > 0 } && DurationMs > 0;
+        Wave.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+        {
+            _wavePeaks = null;
+            return;
+        }
+        if (ReferenceEquals(peaks, _wavePeaks) && width == _waveWidth) return;
+        _wavePeaks = peaks;
+        _waveWidth = width;
+
+        var columns = new float[width];
+        for (var x = 0; x < width; x++)
+        {
+            var from = (int)((long)x * peaks!.Length / width);
+            var to = Math.Max(from + 1, (int)((long)(x + 1) * peaks.Length / width));
+            var max = 0f;
+            for (var i = from; i < to && i < peaks.Length; i++) max = Math.Max(max, peaks[i]);
+            columns[x] = max;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            // Medio píxel mínimo: el silencio se ve como una línea fina, no como un hueco (que se
+            // leería como "no hay onda").
+            static double H(float p) => Math.Max(0.5, p * WaveHalfHeight);
+            ctx.BeginFigure(new Point(0, WaveCenterY - H(columns[0])), isFilled: true, isClosed: true);
+            for (var x = 1; x < width; x++) ctx.LineTo(new Point(x, WaveCenterY - H(columns[x])), false, false);
+            for (var x = width - 1; x >= 0; x--) ctx.LineTo(new Point(x + 1, WaveCenterY + H(columns[x])), false, false);
+        }
+        geometry.Freeze();
+        Wave.Data = geometry;
     }
 
     private void DragMarker(bool isStart, double deltaX)

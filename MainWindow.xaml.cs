@@ -1597,7 +1597,8 @@ public partial class MainWindow : Window
 
             // P = el ⇄ del sector: loop ida y vuelta. Mismo camino que el botón
             // (SectorNode.TogglePingPong), así que rechaza igual (zona > 30 s, sin ffmpeg).
-            case Key.P when sector.Kind == AmpzMediaBoard.Media.MediaKind.Video:
+            // Solo video: en un audio el ida y vuelta lo dejaría mudo (MediaKinds.SupportsPingPong).
+            case Key.P when AmpzMediaBoard.Media.MediaKinds.SupportsPingPong(sector.Kind):
                 sector.TogglePingPong();
                 e.Handled = true;
                 break;

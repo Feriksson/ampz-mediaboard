@@ -39,12 +39,12 @@ public sealed class RunOnce
     }
 
     /// <summary>
-    /// ¿Este sector corre? Solo video con reproductor: imágenes, vacíos y ausentes no tienen nada
+    /// ¿Este sector corre? Video o audio con reproductor: imágenes, vacíos y ausentes no tienen nada
     /// que correr. Los CONGELADOS tampoco (tapados por una expansión, en pleno arrastre): no se
     /// ven, y arrancarlos al descongelar sería arrancarlos fuera de sincronía. Pura, para BoardProbe.
     /// </summary>
     public static bool IsTarget(MediaKind kind, bool hasPlayer, bool frozen) =>
-        kind == MediaKind.Video && hasPlayer && !frozen;
+        MediaKinds.IsPlayable(kind) && hasPlayer && !frozen;
 
     /// <summary>
     /// El alcance: la pestaña ACTIVA más el panel fijado — lo que está a la vista. Las pestañas de
