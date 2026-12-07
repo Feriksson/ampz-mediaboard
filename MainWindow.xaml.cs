@@ -1329,6 +1329,8 @@ public partial class MainWindow : Window
         new("L", "Prender / apagar loop"),
         new("P", "Loop ida y vuelta"),
         new("F", "Expandir / restaurar el sector (Esc restaura)"),
+        new("Rueda", "Sobre el track: zoom alrededor del cursor (Shift: correr)"),
+        new("0", "Zoom del sector a 1× (o click en el chip “N×”)"),
         new("Shift+click mute", "Solo"),
         new("Doble click", "Copiar el path del archivo"),
         new("Ctrl+V", "Cargar el archivo del portapapeles"),
@@ -1592,6 +1594,13 @@ public partial class MainWindow : Window
 
             case Key.L:
                 sector.LoopEnabled = !sector.LoopEnabled;
+                e.Handled = true;
+                break;
+
+            // 0 = los zooms del sector (track e imagen) vuelven a 1×. Runtime puro: no es un cambio
+            // sin guardar. Fila de números y teclado numérico, sin Ctrl (Ctrl+1…9 son pestañas).
+            case Key.D0 or Key.NumPad0:
+                sector.ResetZoom();
                 e.Handled = true;
                 break;
 

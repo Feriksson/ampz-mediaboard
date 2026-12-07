@@ -48,6 +48,8 @@ public partial class LoopTimeline : UserControl
         ThumbA.DragDelta += (_, e) => DragMarker(isStart: true, e.HorizontalChange);
         ThumbB.DragDelta += (_, e) => DragMarker(isStart: false, e.HorizontalChange);
         Root.MouseLeftButtonDown += OnTrackClick;
+        // Rueda = zoom del track alrededor del cursor; Shift+rueda = correr la ventana. Ver OnWheel.
+        Root.MouseWheel += OnWheel;
     }
 
     #region Dependency properties
@@ -119,24 +121,72 @@ public partial class LoopTimeline : UserControl
         set => SetValue(LoopEndMsProperty, value);
     }
 
+    /// <summary>
+    /// Zoom del track (1× = el clip entero en el riel). TwoWay por defecto, como LoopStart/LoopEnd:
+    /// el control lo ESCRIBE (rueda) y el dueño es el SectorNode (runtime, no se persiste). Un
+    /// SetValue sobre una DP TwoWay empuja al origen y el binding sigue vivo — la trampa del valor
+    /// local es solo de las OneWay (PositionMs, Peaks).
+    /// </summary>
+    public static readonly DependencyProperty ViewZoomProperty = DependencyProperty.Register(
+        nameof(ViewZoom), typeof(double), typeof(LoopTimeline),
+        new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnVisualPropertyChanged));
+
+    /// <summary>Inicio de la ventana visible, en ms. TwoWay, mismo dueño que ViewZoom. Se sanea al dibujar (TimelineZoom.Window).</summary>
+    public static readonly DependencyProperty ViewStartMsProperty = DependencyProperty.Register(
+        nameof(ViewStartMs), typeof(double), typeof(LoopTimeline),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnVisualPropertyChanged));
+
+    public double ViewZoom
+    {
+        get => (double)GetValue(ViewZoomProperty);
+        set => SetValue(ViewZoomProperty, value);
+    }
+
+    public double ViewStartMs
+    {
+        get => (double)GetValue(ViewStartMsProperty);
+        set => SetValue(ViewStartMsProperty, value);
+    }
+
     private static void OnVisualPropertyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-        => ((LoopTimeline)d).Relayout();
+    {
+        var timeline = (LoopTimeline)d;
+        // Seguir al playhead: solo cuando se MUEVE (tick de reproducción). Escribe ViewStartMs (TwoWay,
+        // seguro), que vuelve a entrar acá y hace el Relayout con la ventana nueva.
+        if (e.Property == PositionMsProperty &&
+            TimelineZoom.Follow(timeline.DurationMs, timeline.ViewZoom, timeline.ViewStartMs,
+                (double)e.OldValue, (double)e.NewValue) is { } start)
+        {
+            timeline.ViewStartMs = start;
+        }
+        timeline.Relayout();
+    }
 
     #endregion
 
     /// <summary>Ancho útil en píxeles. Nunca cero: se usa como divisor.</summary>
     private double Usable => Math.Max(1, ActualWidth);
 
+    /// <summary>La ventana visible saneada (con zoom 1, el clip entero). TODA conversión pasa por acá.</summary>
+    private (double StartMs, double EndMs) View => TimelineZoom.Window(DurationMs, ViewZoom, ViewStartMs);
+
+    /// <summary>
+    /// ms → x dentro de la ventana. Lo que cae fuera se acota a un poco más allá de los bordes:
+    /// queda oculto por el ClipToBounds del control (un marker fuera de la ventana NO se apila en
+    /// el borde, que se leería como "la zona termina acá") sin mandarle a WPF coordenadas enormes.
+    /// </summary>
     private double MsToX(double ms)
     {
         if (DurationMs <= 0) return 0;
-        return Math.Clamp(ms / DurationMs, 0, 1) * Usable;
+        var (start, end) = View;
+        return Math.Clamp(TimelineZoom.MsToX(ms, start, end, Usable), -50, Usable + 50);
     }
 
     private double XToMs(double x)
     {
         if (DurationMs <= 0) return 0;
-        return Math.Clamp(x / Usable, 0, 1) * DurationMs;
+        var (start, end) = View;
+        return TimelineZoom.XToMs(x, start, end, Usable);
     }
 
     /// <summary>
@@ -181,16 +231,22 @@ public partial class LoopTimeline : UserControl
 
     private float[]? _wavePeaks;
     private int _waveWidth = -1;
+    private double _waveStartMs = -1;
+    private double _waveEndMs = -1;
 
     /// <summary>
-    /// Rearma la onda SOLO si cambiaron los picos o el ancho: Relayout corre en cada tick del
-    /// playhead (~30 por segundo) y rehacer la geometría ahí sería tirar CPU por nada.
+    /// Rearma la onda SOLO si cambiaron los picos, el ancho o la VENTANA (zoom/corrimiento):
+    /// Relayout corre en cada tick del playhead (~30 por segundo) y rehacer la geometría ahí sería
+    /// tirar CPU por nada. La ventana cambia con la rueda o con un salto de página del seguimiento:
+    /// eventos sueltos, no 30 por segundo.
     ///
     /// Se reduce a UNA columna por píxel (máximo de los picos que caen en ella): con 1500 picos en
     /// 300 px se dibujan 600 puntos y no 3000. Es un polígono simétrico (borde de arriba de izquierda
     /// a derecha y el de abajo de vuelta), en una StreamGeometry CONGELADA: WPF la rasteriza y no la
-    /// vuelve a tocar mientras el playhead se mueve. Mapea lineal sobre todo el ancho = todo el clip,
-    /// que es la misma escala que MsToX (el archivo es el original: DurationMs es su duración).
+    /// vuelve a tocar mientras el playhead se mueve. Mapea lineal la VENTANA sobre el ancho, que es la
+    /// misma escala que MsToX (el archivo es el original: DurationMs es su duración). Con mucho zoom
+    /// varias columnas caen en el mismo pico (1500 picos por clip): se ve escalonada, y es honesto —
+    /// no hay más resolución que esa.
     /// </summary>
     private void RebuildWave()
     {
@@ -203,15 +259,22 @@ public partial class LoopTimeline : UserControl
             _wavePeaks = null;
             return;
         }
-        if (ReferenceEquals(peaks, _wavePeaks) && width == _waveWidth) return;
+        var (startMs, endMs) = View;
+        if (ReferenceEquals(peaks, _wavePeaks) && width == _waveWidth &&
+            startMs == _waveStartMs && endMs == _waveEndMs) return;
         _wavePeaks = peaks;
         _waveWidth = width;
+        _waveStartMs = startMs;
+        _waveEndMs = endMs;
 
+        // La ventana en índices de picos (fraccionarios): la columna x cubre [first + x·per, first + (x+1)·per).
+        var first = startMs / DurationMs * peaks!.Length;
+        var perColumn = (endMs - startMs) / DurationMs * peaks.Length / width;
         var columns = new float[width];
         for (var x = 0; x < width; x++)
         {
-            var from = (int)((long)x * peaks!.Length / width);
-            var to = Math.Max(from + 1, (int)((long)(x + 1) * peaks.Length / width));
+            var from = Math.Clamp((int)(first + x * perColumn), 0, peaks.Length - 1);
+            var to = Math.Max(from + 1, (int)(first + (x + 1) * perColumn));
             var max = 0f;
             for (var i = from; i < to && i < peaks.Length; i++) max = Math.Max(max, peaks[i]);
             columns[x] = max;
@@ -242,7 +305,10 @@ public partial class LoopTimeline : UserControl
         // Sumar (y no recalcular desde el pixel) es además lo que hace posible el ajuste fino:
         // los ms fraccionarios se ACUMULAN en el double en vez de perderse contra la grilla de
         // píxeles del riel.
-        var msPerPixel = DurationMs / Usable;
+        // Con zoom el paso es el de la VENTANA: acercar el track es justamente la forma de ganar
+        // precisión en un clip largo sin tener que acordarse del Shift.
+        var (viewStart, viewEnd) = View;
+        var msPerPixel = (viewEnd - viewStart) / Usable;
 
         if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
         {
@@ -277,5 +343,39 @@ public partial class LoopTimeline : UserControl
         // actualiza su posición y el valor vuelve por el binding en la misma vuelta del Dispatcher.
         SeekRequested?.Invoke(this, XToMs(e.GetPosition(Root).X));
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Rueda sobre el track: acerca/aleja la ventana dejando el instante bajo el cursor en el mismo
+    /// píxel. Shift+rueda CORRE la ventana (rueda arriba = hacia el principio).
+    ///
+    /// ⚠ El corrimiento es Shift+rueda y NO arrastrar el riel: el click en el riel ya es "buscar"
+    /// (seek inmediato al apretar) y el arrastre con Shift es el ajuste fino de los markers. Un
+    /// tercer significado del mismo gesto sería adivinar la intención por la distancia del arrastre.
+    /// Shift+rueda es la convención de "scroll horizontal" de Windows y no choca con nada.
+    /// Handled: la rueda no sigue subiendo (nada arriba la usa hoy, pero un ScrollViewer futuro sí).
+    /// </summary>
+    private void OnWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (DurationMs <= 0) return;
+        e.Handled = true;
+
+        var (start, end) = View;
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+        {
+            ViewStartMs = TimelineZoom.Pan(DurationMs, ViewZoom, ViewStartMs,
+                -e.Delta / 120.0 * TimelineZoom.PanFraction * (end - start));
+            DiagLog.Write($"zoom track pan {ViewZoom:0.##}x ventana={View.StartMs:0}-{View.EndMs:0}");
+            return;
+        }
+
+        var anchor = XToMs(e.GetPosition(Root).X);
+        var zoom = TimelineZoom.Step(ViewZoom, e.Delta, DurationMs);
+        // El inicio se calcula contra el estado VIEJO y se asigna después del zoom: cada asignación
+        // re-dibuja, y el cuadro intermedio (zoom nuevo, inicio viejo) lo sanea Window. Ni se ve.
+        var newStart = TimelineZoom.ZoomAround(DurationMs, ViewZoom, ViewStartMs, zoom, anchor);
+        ViewZoom = zoom;
+        ViewStartMs = newStart;
+        DiagLog.Write($"zoom track {zoom:0.##}x ancla={anchor:0} ventana={View.StartMs:0}-{View.EndMs:0}");
     }
 }

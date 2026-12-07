@@ -245,6 +245,35 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// </summary>
     [ObservableProperty] private PhotoEffect _photoEffect;
 
+    #region Zoom con la rueda (runtime)
+
+    // ⚠ Los dos zooms son de TIEMPO DE EJECUCIÓN, como la expansión: NO se persisten, NO viajan en
+    // MediaSnapshot (intercambiar o fijar arrancan en 1×) y NO son un cambio sin guardar (el
+    // .mboard no los escribe, así que MatchesFile ni se entera). Viven en el nodo y no en la vista
+    // porque la vista se reconstruye entera al partir/cerrar (BoardView.Rebuild): un zoom en la
+    // vista se perdería por partir OTRO sector. Unload los resetea (clip nuevo = 1×); Remount los
+    // conserva, igual que los markers.
+
+    /// <summary>Zoom del track, 1×..64× (lo sanea TimelineZoom contra la duración). Lo escribe LoopTimeline (TwoWay).</summary>
+    [ObservableProperty] private double _trackZoom = 1;
+
+    /// <summary>Inicio de la ventana visible del track, en ms del ORIGINAL (misma escala que PositionMs).</summary>
+    [ObservableProperty] private double _trackViewStartMs;
+
+    public void ResetTrackZoom()
+    {
+        TrackZoom = 1;
+        TrackViewStartMs = 0;
+    }
+
+    /// <summary>Tecla 0: los dos zooms del sector a 1×.</summary>
+    public void ResetZoom()
+    {
+        ResetTrackZoom();
+    }
+
+    #endregion
+
     partial void OnVolumeChanged(int value) => ApplyAudio();
 
     partial void OnIsMutedChanged(bool value) => ApplyAudio();
@@ -629,8 +658,13 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         var loopEnd = LoopEndMs;
         var loopEnabled = LoopEnabled;
         var pingPong = PingPong;
+        var (trackZoom, trackStart) = (TrackZoom, TrackViewStartMs);
 
         Load(path, position);
+
+        // Los zooms son del usuario mirando ESTE clip: un cambio de layout no los toca. El crop del
+        // player NUEVO lo re-aplica la vista.
+        (TrackZoom, TrackViewStartMs) = (trackZoom, trackStart);
 
         // Load() resetea el estado del clip; los markers son del USUARIO y tienen que sobrevivir
         // a un cambio de layout. La duración se restaura para que la timeline no parpadee a cero
@@ -700,6 +734,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         // lo vuelve a poner DESPUÉS, igual que hace con los markers.
         PingPong = false;
         PhotoEffect = PhotoEffect.None;
+        ResetZoom();
         PingPongStatus = PingPongStatus.Off;
         PingPongError = null;
         OnPropertyChanged(nameof(HasMedia));

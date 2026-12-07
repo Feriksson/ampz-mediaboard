@@ -128,6 +128,7 @@ public partial class SectorView : UserControl
         };
 
         Timeline.SeekRequested += (_, ms) => _node?.SeekTo(ms);
+        TrackZoomChip.Click += (_, _) => _node?.ResetTrackZoom();
 
         // Shift+click en el silencio = SOLO (ver BoardViewModel.Solo). Se intercepta en el
         // Preview y se marca Handled para que el ToggleButton NUNCA vea el click: si lo viera,
@@ -293,6 +294,7 @@ public partial class SectorView : UserControl
         SyncPingPong();
         SyncExpand();
         SyncPhotoEffect();
+        SyncZoomChips();
     }
 
     private void OnNodeChanged(object? sender, PropertyChangedEventArgs e)
@@ -311,6 +313,9 @@ public partial class SectorView : UserControl
             case nameof(SectorNode.PositionMs):
             case nameof(SectorNode.DurationMs):
                 SyncTimeLabel();
+                break;
+            case nameof(SectorNode.TrackZoom):
+                SyncZoomChips();
                 break;
             case nameof(SectorNode.PingPong):
             case nameof(SectorNode.PingPongStatus):
@@ -910,6 +915,21 @@ public partial class SectorView : UserControl
         });
 
     #endregion
+
+    /// <summary>
+    /// Los chips "N×" de zoom: visibles solo con zoom &gt; 1, y un click vuelve a 1×. WPF puro, en
+    /// el transporte (track); nunca encima del video (airspace).
+    /// </summary>
+    private void SyncZoomChips()
+    {
+        var track = _node?.TrackZoom ?? 1;
+        TrackZoomChip.Visibility = track > 1.001 ? Visibility.Visible : Visibility.Collapsed;
+        TrackZoomChip.Content = ZoomLabel(track);
+        TrackZoomChip.ToolTip = $"Zoom del track: {ZoomLabel(track)} (rueda sobre el track; Shift+rueda corre) · click o 0: volver a 1×";
+    }
+
+    /// <summary>"4×", "1,6×": una decimal alcanza para saber cuánto acercaste.</summary>
+    private static string ZoomLabel(double zoom) => $"{zoom:0.#}×";
 
     private void SyncTimeLabel()
     {

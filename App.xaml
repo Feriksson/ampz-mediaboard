@@ -53,6 +53,34 @@
             </Setter>
         </Style>
 
+        <!-- ══ Chip de zoom ("4×") ══
+             Aparece solo con zoom (lo pone SectorView.SyncZoomChips) y un click vuelve a 1×. Píldora
+             con el acento tenue: se lee como estado, no como un botón más de la fila. -->
+        <Style x:Key="ZoomChip" TargetType="Button">
+            <Setter Property="Height" Value="18" />
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="#334CC2FF" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#664CC2FF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ══ Botón de transporte (play / pause) ══ -->
         <Style x:Key="TransportButton" TargetType="Button">
             <Setter Property="Height" Value="24" />

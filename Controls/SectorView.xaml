@@ -406,6 +406,13 @@
                                FontFamily="Consolas" FontSize="11"
                                Foreground="{DynamicResource DimTextBrush}" />
 
+                    <!-- Zoom del track: "4×" mientras la rueda acercó la timeline; click = volver a 1×.
+                         En el transporte (WPF puro, al lado del reloj) y nunca sobre el video:
+                         airspace. Lo escribe SectorView.SyncZoomChips. -->
+                    <Button x:Name="TrackZoomChip" Margin="8,0,0,0" Visibility="Collapsed"
+                            Style="{DynamicResource ZoomChip}"
+                            AutomationProperties.AutomationId="TrackZoomChip" />
+
                     <!-- Estado del ping-pong: "Preparando…", "Sin ffmpeg", "Zona > 30 s", "Error".
                          Vive ACÁ, en el transporte, y no encima del video: el VideoView es un HWND
                          y le gana a cualquier elemento de WPF que se le ponga arriba (airspace).
@@ -421,7 +428,9 @@
                                   PositionMs="{Binding PositionMs, Mode=OneWay}"
                                   Peaks="{Binding Waveform, Mode=OneWay}"
                                   LoopStartMs="{Binding LoopStartMs, Mode=TwoWay}"
-                                  LoopEndMs="{Binding LoopEndMs, Mode=TwoWay}" />
+                                  LoopEndMs="{Binding LoopEndMs, Mode=TwoWay}"
+                                  ViewZoom="{Binding TrackZoom, Mode=TwoWay}"
+                                  ViewStartMs="{Binding TrackViewStartMs, Mode=TwoWay}" />
             </Grid>
         </Grid>
     </Border>
