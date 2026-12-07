@@ -10,6 +10,8 @@ using System.Windows.Threading;
 using AmpzMediaBoard.Board;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
+using LibVLCSharp.Shared;
+using MediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
 namespace AmpzMediaBoard.Controls;
 
@@ -128,6 +130,18 @@ public partial class SectorView : UserControl
         };
 
         Timeline.SeekRequested += (_, ms) => _node?.SeekTo(ms);
+        TrackZoomChip.Click += (_, _) => _node?.ResetTrackZoom();
+        ImageZoomChip.Click += (_, _) => _node?.ResetImageZoom();
+
+        // Zoom de la imagen: rueda = acercar alrededor del cursor, arrastre = paneo (solo con zoom).
+        // Ver la región "Zoom de la imagen".
+        StillZoomHost.RenderTransform = _photoZoom;
+        StillZoomHost.SizeChanged += (_, _) => ApplyPhotoZoom();
+        MediaArea.MouseWheel += OnMediaWheel;
+        MediaArea.MouseLeftButtonDown += OnMediaPanDown;
+        MediaArea.MouseMove += OnMediaPanMove;
+        MediaArea.MouseLeftButtonUp += OnMediaPanUp;
+        MediaArea.LostMouseCapture += (_, _) => EndPan();
 
         // Shift+click en el silencio = SOLO (ver BoardViewModel.Solo). Se intercepta en el
         // Preview y se marca Handled para que el ToggleButton NUNCA vea el click: si lo viera,
@@ -293,6 +307,9 @@ public partial class SectorView : UserControl
         SyncPingPong();
         SyncExpand();
         SyncPhotoEffect();
+        SyncZoomChips();
+        // Vista nueva sobre un nodo con zoom (Rebuild al partir/cerrar otro sector): re-aplicarlo.
+        QueueImageZoom();
     }
 
     private void OnNodeChanged(object? sender, PropertyChangedEventArgs e)
@@ -312,6 +329,14 @@ public partial class SectorView : UserControl
             case nameof(SectorNode.DurationMs):
                 SyncTimeLabel();
                 break;
+            case nameof(SectorNode.TrackZoom):
+                SyncZoomChips();
+                break;
+            case nameof(SectorNode.ImageZoom):
+            case nameof(SectorNode.ImageCenterX):
+            case nameof(SectorNode.ImageCenterY):
+                QueueImageZoom();
+                break;
             case nameof(SectorNode.PingPong):
             case nameof(SectorNode.PingPongStatus):
             case nameof(SectorNode.PingPongError):
@@ -325,6 +350,7 @@ public partial class SectorView : UserControl
             case nameof(SectorNode.ImageSource):
                 SyncPhotoEffect();
                 if (Still.IsVisible) PlayPhotoEffect();
+                QueueImageZoom();
                 break;
         }
     }
@@ -347,6 +373,9 @@ public partial class SectorView : UserControl
         // nada y le daría a VLC un HWND escondido, justo lo que el bug 1 enseña a no hacer.
         // (Load pone Kind ANTES que Player, así que al llegar el player nuevo el tipo ya está.)
         Video.MediaPlayer = kind == MediaKind.Video ? _node?.Player : null;
+        // El crop del zoom es del PLAYER (no del VideoView): uno nuevo (Remount, ping-pong) arranca
+        // sin recorte y hay que volver a ponérselo cuando tenga vout. Ver HookVideoCrop.
+        HookVideoCrop(Video.MediaPlayer);
 
         var missing = _node?.MissingPath;
 
@@ -911,6 +940,30 @@ public partial class SectorView : UserControl
 
     #endregion
 
+    /// <summary>
+    /// Los chips "N×" de zoom: visibles solo con zoom &gt; 1, y un click vuelve a 1×. WPF puro, en
+    /// el transporte (track); nunca encima del video (airspace).
+    /// </summary>
+    private void SyncZoomChips()
+    {
+        var track = _node?.TrackZoom ?? 1;
+        TrackZoomChip.Visibility = track > 1.001 ? Visibility.Visible : Visibility.Collapsed;
+        TrackZoomChip.Content = ZoomLabel(track);
+        TrackZoomChip.ToolTip = $"Zoom del track: {ZoomLabel(track)} (rueda sobre el track; Shift+rueda corre) · click o 0: volver a 1×";
+
+        var image = _node?.ImageZoom ?? 1;
+        var zoomable = _node?.Kind is MediaKind.Image or MediaKind.Video;
+        ImageZoomChip.Visibility = zoomable && image > 1.001 ? Visibility.Visible : Visibility.Collapsed;
+        ImageZoomChip.Content = ZoomLabel(image);
+        ImageZoomChip.ToolTip = $"Zoom de la imagen: {ZoomLabel(image)} (rueda sobre la imagen; arrastrá para mover) · click o 0: volver a 1×";
+        // El cursor de "mover" solo cuando arrastrar hace algo. Sobre el video lo pinta (o no) la
+        // ventana nativa de VLC: es una pista, no una garantía.
+        MediaArea.Cursor = zoomable && image > 1.001 ? Cursors.SizeAll : null;
+    }
+
+    /// <summary>"4×", "1,6×": una decimal alcanza para saber cuánto acercaste.</summary>
+    private static string ZoomLabel(double zoom) => $"{zoom:0.#}×";
+
     private void SyncTimeLabel()
     {
         if (_node is null || _node.DurationMs <= 0)
@@ -939,11 +992,232 @@ public partial class SectorView : UserControl
     /// </summary>
     public void Detach()
     {
+        HookVideoCrop(null);
         Video.MediaPlayer = null;
         if (Video is IDisposable disposable) disposable.Dispose();
         if (_node is not null) _node.PropertyChanged -= OnNodeChanged;
         if (_board is not null) _board.PropertyChanged -= OnBoardChanged;
     }
+
+    #region Zoom de la imagen (rueda sobre la foto o el video)
+
+    /// <summary>
+    /// Zoom de una FOTO: matriz propia sobre <c>StillZoomHost</c> (padre de la Image), compuesta
+    /// con los transforms del efecto que viven en la Image. Nuestra, no bindeada: asignarle la
+    /// matriz es seguro.
+    /// </summary>
+    private readonly MatrixTransform _photoZoom = new();
+
+    /// <summary>El player al que se le aplica el crop y lo último que se le puso (para no repetir llamadas a libvlc).</summary>
+    private MediaPlayer? _cropPlayer;
+    private string? _appliedCrop;
+
+    /// <summary>Tamaño en píxeles del archivo que suena (0 = todavía sin vout). Uno por player.</summary>
+    private (int W, int H) _videoSize;
+
+    private bool _imageZoomQueued;
+
+    /// <summary>
+    /// Zoom y centro cambian juntos (tres propiedades por muesca): se aplican UNA vez, en la vuelta
+    /// siguiente del Dispatcher, para no mandarle a VLC tres crops por muesca (dos con un estado a
+    /// medio escribir).
+    /// </summary>
+    private void QueueImageZoom()
+    {
+        if (_imageZoomQueued) return;
+        _imageZoomQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        {
+            _imageZoomQueued = false;
+            ApplyPhotoZoom();
+            ApplyVideoCrop();
+            SyncZoomChips();
+        });
+    }
+
+    /// <summary>
+    /// Tamaño del contenido que se ve, para medir contra él el ancla y el arrastre: la foto (en
+    /// DIP, su aspecto) o el video (píxeles del archivo, ya con vout). null = no hay zoom de
+    /// imagen (audio, vacío, ausente, video sin vout todavía).
+    /// ⚠ El aspecto del video sale de los píxeles: un archivo con píxeles no cuadrados (SAR ≠ 1,
+    /// raro) desalinea un poco el ancla, nunca el recorte (que es en píxeles del archivo).
+    /// </summary>
+    private (double W, double H)? ZoomContentSize() => _node?.Kind switch
+    {
+        MediaKind.Image when _node.ImageSource is { Width: > 0, Height: > 0 } src => (src.Width, src.Height),
+        MediaKind.Video when VideoSize() is { W: > 0 } size => (size.W, size.H),
+        _ => null,
+    };
+
+    private (int W, int H) VideoSize()
+    {
+        if (_videoSize.W > 0 || _cropPlayer is not { } player) return _videoSize;
+        uint w = 0, h = 0;
+        if (player.Size(0, ref w, ref h) && w > 0 && h > 0) _videoSize = ((int)w, (int)h);
+        return _videoSize;
+    }
+
+    private (double X, double Y, double W, double H) ZoomRect((double W, double H) content) =>
+        ImageZoom.FitRect(MediaArea.ActualWidth, MediaArea.ActualHeight, content.W, content.H);
+
+    /// <summary>
+    /// Rueda sobre la imagen: acerca/aleja (1×..8×) dejando bajo el cursor el mismo punto.
+    ///
+    /// ⚠ Sobre el VIDEO la rueda llega igual a WPF, MEDIDO (no supuesto): el HWND hosteado no se
+    /// queda con WM_MOUSEWHEEL (VLC corre con EnableMouseInput = false) y Windows la sube a la
+    /// ventana de WPF, que la rutea al elemento bajo el cursor (el VideoView, adentro de MediaArea).
+    /// Lo mismo que el doble click. Ver CLAUDE.md "Zoom con la rueda".
+    /// </summary>
+    private void OnMediaWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_node is not { } node || ZoomContentSize() is not { } content) return;
+        e.Handled = true;
+
+        var at = e.GetPosition(MediaArea);
+        var (ax, ay) = ImageZoom.ToRect(ZoomRect(content), at.X, at.Y);
+        DiagLog.Write($"zoom image wheel {node.Title} en={at.X:0},{at.Y:0} ancla={ax:0.###},{ay:0.###}");
+        var zoom = ImageZoom.Step(node.ImageZoom, e.Delta);
+        var (cx, cy) = ImageZoom.ZoomAround(node.ImageZoom, node.ImageCenterX, node.ImageCenterY, zoom, ax, ay);
+        node.ImageZoom = zoom;
+        node.ImageCenterX = cx;
+        node.ImageCenterY = cy;
+    }
+
+    private Point? _panFrom;
+    private bool _panning;
+
+    /// <summary>
+    /// Arrastre = paneo, SOLO con zoom. Se ARMA al apretar y recién captura el mouse al superar el
+    /// umbral de arrastre del sistema: un click o un doble click (copiar el path) sobre la imagen
+    /// siguen siendo eso. El arrastre para intercambiar sigue siendo de la cabecera (otro elemento).
+    /// </summary>
+    private void OnMediaPanDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount > 1 || _node is not { ImageZoom: > 1.001 } || ZoomContentSize() is null) return;
+        _panFrom = e.GetPosition(MediaArea);
+        _panning = false;
+    }
+
+    private void OnMediaPanMove(object sender, MouseEventArgs e)
+    {
+        if (_panFrom is not { } from || _node is not { } node) return;
+        if (e.LeftButton != MouseButtonState.Pressed || ZoomContentSize() is not { } content)
+        {
+            EndPan();
+            return;
+        }
+
+        var p = e.GetPosition(MediaArea);
+        if (!_panning)
+        {
+            if (Math.Abs(p.X - from.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(p.Y - from.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            // Con captura: el arrastre sigue aunque el cursor salga del sector (o pase sobre el HWND).
+            _panning = MediaArea.CaptureMouse();
+        }
+
+        var rect = ZoomRect(content);
+        if (rect.W <= 0 || rect.H <= 0) return;
+        var (cx, cy) = ImageZoom.Pan(node.ImageZoom, node.ImageCenterX, node.ImageCenterY,
+            (p.X - from.X) / rect.W, (p.Y - from.Y) / rect.H);
+        node.ImageCenterX = cx;
+        node.ImageCenterY = cy;
+        _panFrom = p;
+        e.Handled = true;
+    }
+
+    private void OnMediaPanUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_panning) e.Handled = true;
+        EndPan();
+    }
+
+    private void EndPan()
+    {
+        _panFrom = null;
+        if (!_panning) return;
+        _panning = false;
+        if (MediaArea.IsMouseCaptured) MediaArea.ReleaseMouseCapture();
+    }
+
+    /// <summary>Foto: la matriz del padre según zoom/centro y el rectángulo donde se dibuja (cambia con el tamaño del sector).</summary>
+    private void ApplyPhotoZoom()
+    {
+        var node = _node;
+        if (node is not { Kind: MediaKind.Image, ImageSource: { } src } || node.ImageZoom <= 1.001 ||
+            src.Width <= 0 || src.Height <= 0)
+        {
+            if (!_photoZoom.Matrix.IsIdentity) _photoZoom.Matrix = Matrix.Identity;
+            return;
+        }
+
+        var rect = ImageZoom.FitRect(StillZoomHost.ActualWidth, StillZoomHost.ActualHeight, src.Width, src.Height);
+        var (scale, dx, dy) = ImageZoom.PhotoTransform(rect, node.ImageZoom, node.ImageCenterX, node.ImageCenterY);
+        _photoZoom.Matrix = new Matrix(scale, 0, 0, scale, dx, dy);
+        DiagLog.Write($"zoom image {node.Title} {node.ImageZoom:0.##}x foto centro={node.ImageCenterX:0.###},{node.ImageCenterY:0.###}");
+    }
+
+    /// <summary>
+    /// Engancha el player cuyo crop manejamos. El crop vive en el PLAYER: un player nuevo (Remount
+    /// al partir/cerrar, cambio original ↔ ping-pong) arranca sin recorte. Se re-aplica cuando VLC
+    /// avisa que tiene vout (recién ahí se conoce el tamaño del archivo), y también en cada vout
+    /// NUEVO del mismo player (RestartFrom reabre el archivo).
+    /// </summary>
+    private void HookVideoCrop(MediaPlayer? player)
+    {
+        if (ReferenceEquals(player, _cropPlayer)) return;
+        if (_cropPlayer is not null && _voutHandler is not null) _cropPlayer.Vout -= _voutHandler;
+        _cropPlayer = player;
+        _voutHandler = null;
+        _appliedCrop = null;
+        _videoSize = default;
+        if (player is null) return;
+        _voutHandler = (_, e) => OnVout(player, e.Count);
+        player.Vout += _voutHandler;
+        ApplyVideoCrop();
+    }
+
+    private EventHandler<MediaPlayerVoutEventArgs>? _voutHandler;
+
+    /// <summary>
+    /// ⚠ Llega en un hilo de VLC: ahí NO se llama a libvlc (puede trabarse contra su propio lock).
+    /// Se pasa al Dispatcher y se re-aplica desde cero (vout nuevo = sin el crop de antes en caché).
+    /// ⚠ El player sale de la CLAUSURA y no del <c>sender</c>: LibVLCSharp manda como sender su
+    /// administrador de eventos interno (MediaPlayerEventManager), no el MediaPlayer — medido; con
+    /// <c>sender as MediaPlayer</c> el crop no se re-aplicaba nunca tras un re-montaje.
+    /// </summary>
+    private void OnVout(MediaPlayer player, int count)
+    {
+        if (count == 0) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!ReferenceEquals(player, _cropPlayer)) return;
+            _appliedCrop = null;
+            _videoSize = default;
+            ApplyVideoCrop();
+        });
+    }
+
+    /// <summary>
+    /// Video: el zoom es un RECORTE de libvlc (<c>CropGeometry</c>, "WxH+X+Y" en píxeles del archivo
+    /// que suena), en vivo, sin reabrir nada. Un transform de WPF no sirve: el video es un HWND
+    /// nativo (airspace), WPF no lo escala. Mismo aspecto que el original, así VLC lo estira al
+    /// mismo rectángulo que venías mirando. null = sin recorte (1×).
+    /// </summary>
+    private void ApplyVideoCrop()
+    {
+        if (_cropPlayer is not { } player || _node is not { } node) return;
+        var size = VideoSize();
+        var crop = size.W > 0 ? ImageZoom.Crop(node.ImageZoom, node.ImageCenterX, node.ImageCenterY, size.W, size.H) : null;
+        var geometry = crop is { } c ? ImageZoom.CropGeometry(c) : null;
+        if (geometry == _appliedCrop) return;
+
+        player.CropGeometry = geometry;
+        _appliedCrop = geometry;
+        DiagLog.Write($"zoom image {node.Title} {node.ImageZoom:0.##}x crop={geometry ?? "none"} src={size.W}x{size.H}");
+    }
+
+    #endregion
 
     #region Drag & drop
 

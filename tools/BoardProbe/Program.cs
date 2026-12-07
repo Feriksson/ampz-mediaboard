@@ -3,6 +3,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using AmpzMediaBoard.Board;
+using AmpzMediaBoard.Controls;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
 using AmpzMediaBoard.Persistence;
@@ -46,6 +47,8 @@ internal static class Program
         FondoDesenfocadoSoloConEfecto();
         AudioEsUnTipoReproducibleSinPingPong();
         OndaReducePicosSinPerderGolpes();
+        ZoomDelTrackVentanaAlrededorDelCursor();
+        ZoomDeLaImagenRecorteYTransform();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1150,6 +1153,156 @@ internal static class Program
             WaveformMath.CacheKey(@"C:\M\Tema.MP3", t) == WaveformMath.CacheKey(@"c:\m\tema.mp3", t));
         Check("clave: archivo modificado = otra onda",
             WaveformMath.CacheKey(@"C:\m\tema.mp3", t) != WaveformMath.CacheKey(@"C:\m\tema.mp3", t.AddSeconds(1)));
+    }
+
+    private static void ZoomDelTrackVentanaAlrededorDelCursor()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 29. ZOOM DEL TRACK: VENTANA, ANCLA, CORRER Y SEGUIR (PURO) ===");
+
+        static bool Cerca(double a, double b, double tol = 0.001) => Math.Abs(a - b) < tol;
+        const double dur = 60_000;
+
+        Check("zoom 1 = el clip entero", TimelineZoom.Window(dur, 1, 12_345) == (0, dur));
+        Check("sin duracion = ventana vacia", TimelineZoom.Window(0, 8, 500) == (0, 0));
+        var (s4, e4) = TimelineZoom.Window(dur, 4, 50_000);
+        Check($"la ventana no sale del clip (4x desde 50 s da {s4}-{e4})", Cerca(s4, 45_000) && Cerca(e4, dur));
+        Check("inicio negativo se acota a 0", TimelineZoom.Window(dur, 4, -900).StartMs == 0);
+
+        Check("techo 64x en un clip largo", TimelineZoom.MaxZoomFor(600_000) == 64);
+        Check("clip corto: la ventana nunca baja de 200 ms", Cerca(TimelineZoom.MaxZoomFor(1_000), 5));
+        Check("clip mas corto que 200 ms: no hay zoom", TimelineZoom.MaxZoomFor(150) == 1);
+        Check("el paso se acota al techo", TimelineZoom.Step(60, 120 * 10, dur) == 64);
+        Check("alejar nunca baja de 1x", TimelineZoom.Step(1.1, -120 * 5, dur) == 1);
+        Check("una muesca acerca 1,25x", Cerca(TimelineZoom.Step(2, 120, dur), 2.5));
+        Check("zoom basura (NaN) vuelve a 1x", TimelineZoom.ClampZoom(double.NaN, dur) == 1);
+
+        // Ancla: el instante bajo el cursor queda en el MISMO pixel antes y despues.
+        const double ancho = 400;
+        var (sa, ea) = TimelineZoom.Window(dur, 2, 10_000);         // 10 s .. 40 s
+        var ancla = 16_000.0; // fuera del centro: con el ancla en el medio, "siempre 0,5" pasaria igual
+        var xAntes = TimelineZoom.MsToX(ancla, sa, ea, ancho);
+        var inicio = TimelineZoom.ZoomAround(dur, 2, 10_000, 8, ancla);
+        var (sb, eb) = TimelineZoom.Window(dur, 8, inicio);
+        var xDespues = TimelineZoom.MsToX(ancla, sb, eb, ancho);
+        Check($"zoom alrededor del cursor: el ancla no se mueve (x {xAntes:0.###} -> {xDespues:0.###})", Cerca(xAntes, xDespues));
+        Check("y la ventana nueva mide duracion/zoom", Cerca(eb - sb, dur / 8));
+        Check("anclado en el final no se pasa del clip",
+            Cerca(TimelineZoom.Window(dur, 8, TimelineZoom.ZoomAround(dur, 1, 0, 8, dur)).EndMs, dur));
+
+        Check("ms <-> x dentro de la ventana es ida y vuelta",
+            Cerca(TimelineZoom.XToMs(TimelineZoom.MsToX(15_234, sb, eb, ancho), sb, eb, ancho), 15_234));
+        Check("x fuera del riel se acota a la ventana (click en el borde)", TimelineZoom.XToMs(-30, sb, eb, ancho) == sb);
+        Check("un ms fuera de la ventana cae fuera del ancho (no se apila en el borde)",
+            TimelineZoom.MsToX(sb - 5_000, sb, eb, ancho) < 0 && TimelineZoom.MsToX(eb + 5_000, sb, eb, ancho) > ancho);
+
+        Check("correr: mueve la ventana", Cerca(TimelineZoom.Pan(dur, 4, 15_000, 3_000), 18_000));
+        Check("correr: no pasa del final", Cerca(TimelineZoom.Pan(dur, 4, 40_000, 99_000), 45_000));
+        Check("correr: no pasa del principio", TimelineZoom.Pan(dur, 4, 1_000, -99_000) == 0);
+
+        // Seguir al playhead (pagina): solo cuando SALE de la ventana.
+        Check("seguir: el playhead sale por la derecha -> pagina nueva desde el playhead",
+            TimelineZoom.Follow(dur, 4, 0, 14_990, 15_020) is { } p1 && Cerca(p1, 15_020));
+        Check("seguir: vuelta del loop hacia atras -> la ventana va a A",
+            TimelineZoom.Follow(dur, 4, 30_000, 40_000, 5_000) is { } p2 && Cerca(p2, 5_000));
+        Check("seguir: adentro no se mueve", TimelineZoom.Follow(dur, 4, 0, 1_000, 2_000) is null);
+        Check("seguir: si el usuario corrio la ventana lejos (ya estaba afuera) NO se la arranca",
+            TimelineZoom.Follow(dur, 4, 30_000, 5_000, 5_033) is null);
+        Check("seguir: con 1x nunca", TimelineZoom.Follow(dur, 1, 0, 59_000, 61_000) is null);
+        Check("seguir: la pagina nueva no sale del clip",
+            TimelineZoom.Follow(dur, 4, 30_000, 44_990, 50_000) is { } p3 && Cerca(p3, 45_000));
+
+        // Runtime: el nodo lo guarda, pero no se persiste, no viaja y un clip nuevo vuelve a 1x.
+        var s = SectorCon(@"D:\clips\zoom.mp4", 1_000, 9_000, 100, false);
+        var otro = SectorCon(@"D:\clips\otro.mp4", 0, 0, 100, false);
+        LayoutNode raiz = new SplitNode(SplitOrientation.Horizontal, s, otro);
+        var archivo = Path.Combine(Path.GetTempPath(), "probe-zoom.mboard");
+        BoardStore.SaveTo(archivo, [new TabData("Board 1", raiz)], 0);
+        s.TrackZoom = 6;
+        s.TrackViewStartMs = 4_000;
+        Check("zoom del track NO es un cambio sin guardar", BoardStore.MatchesFile(archivo, [new TabData("Board 1", raiz)]));
+        Check("y no se escribe en el .mboard", !BoardStore.Serialize([new TabData("Board 1", raiz)]).Contains("Zoom"));
+        var vm = new BoardViewModel();
+        vm.ReplaceRoot(raiz);
+        vm.SwapMedia(s, otro);
+        Check("intercambiar: el zoom NO viaja (el destino arranca en 1x)", otro.TrackZoom == 1 && otro.TrackViewStartMs == 0);
+        otro.TrackZoom = 3;
+        otro.ResetZoom();
+        Check("ResetZoom (tecla 0) vuelve a 1x", otro.TrackZoom == 1 && otro.TrackViewStartMs == 0);
+        otro.TrackZoom = 3;
+        otro.Unload();
+        Check("vaciar el sector suelta el zoom", otro.TrackZoom == 1);
+    }
+
+    private static void ZoomDeLaImagenRecorteYTransform()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 30. ZOOM DE LA IMAGEN: CROP DE VLC Y TRANSFORM DE LA FOTO (PURO) ===");
+
+        static bool Cerca(double a, double b, double tol = 0.0001) => Math.Abs(a - b) < tol;
+
+        Check("1x: sin recorte (VLC muestra el cuadro entero)", ImageZoom.Crop(1, 0.5, 0.5, 1920, 1080) is null);
+        Check("video sin tamano todavia: sin recorte", ImageZoom.Crop(4, 0.5, 0.5, 0, 0) is null);
+        var c2 = ImageZoom.Crop(2, 0.5, 0.5, 1920, 1080);
+        Check($"2x centrado = la mitad del medio (dio {c2})", c2 == (960, 540, 480, 270));
+        Check("formato de VLC WxH+X+Y", c2 is { } g && ImageZoom.CropGeometry(g) == "960x540+480+270");
+        var esquina = ImageZoom.Crop(4, 0, 0, 1920, 1080);
+        Check($"centro pegado a la esquina se acota adentro (dio {esquina})", esquina == (480, 270, 0, 0));
+        var abajo = ImageZoom.Crop(4, 1, 1, 1920, 1080);
+        Check($"y en la otra esquina no se pasa del cuadro (dio {abajo})", abajo == (480, 270, 1440, 810));
+        var raro = ImageZoom.Crop(3, 0.37, 0.61, 1280, 720);
+        Check($"el recorte conserva el aspecto del original (dio {raro})",
+            raro is { } r && Math.Abs((double)r.W / r.H - 1280.0 / 720) < 0.01 && r.X + r.W <= 1280 && r.Y + r.H <= 720);
+        Check("techo 8x", ImageZoom.Step(7, 120 * 3) == 8 && ImageZoom.ClampZoom(50) == 8);
+        Check("alejar nunca baja de 1x", ImageZoom.Step(1.2, -600) == 1);
+        Check("zoom basura (NaN) vuelve a 1x", ImageZoom.ClampZoom(double.NaN) == 1);
+        Check("con 1x el centro es siempre el medio", ImageZoom.ClampCenter(1, 0.9) == 0.5);
+
+        // Ancla: el punto de la imagen bajo el cursor (c + (a - 1/2)/z) no se mueve al acercar.
+        var (ax, ay) = (0.8, 0.25);
+        var (cx, cy) = ImageZoom.ZoomAround(1, 0.5, 0.5, 2, ax, ay);
+        Check($"zoom alrededor del cursor: el punto bajo el cursor se conserva (centro {cx:0.###},{cy:0.###})",
+            Cerca(cx + (ax - 0.5) / 2, 0.8) && Cerca(cy + (ay - 0.5) / 2, 0.25));
+        var (cx2, cy2) = ImageZoom.ZoomAround(2, cx, cy, 5, ax, ay);
+        Check("y de nuevo de 2x a 5x", Cerca(cx2 + (ax - 0.5) / 5, 0.8) && Cerca(cy2 + (ay - 0.5) / 5, 0.25));
+        var (lx, _) = ImageZoom.ZoomAround(1, 0.5, 0.5, 2, 0, 0.5);
+        Check("ancla en el borde: el centro se acota (no se ve afuera de la imagen)", Cerca(lx, 0.25));
+
+        var (px, py) = ImageZoom.Pan(2, 0.5, 0.5, 0.1, -0.1);
+        Check("arrastrar a la derecha muestra lo de la izquierda (la imagen sigue a la mano)", Cerca(px, 0.45) && Cerca(py, 0.55));
+        Check("el paneo no sale de la imagen", ImageZoom.Pan(2, 0.5, 0.5, -5, 5) == (0.75, 0.25));
+
+        var rect = ImageZoom.FitRect(400, 400, 1600, 900);
+        Check($"Uniform: video 16:9 en un cuadrado -> franjas arriba y abajo (dio {rect})", rect == (0, 87.5, 400, 225));
+        Check("ToRect: el cursor en la franja se acota al borde de la imagen", ImageZoom.ToRect(rect, 200, 10) == (0.5, 0));
+
+        var identidad = ImageZoom.PhotoTransform(rect, 1, 0.5, 0.5);
+        Check("foto con 1x: identidad", identidad == (1, 0, 0));
+        var (sc, dx, dy) = ImageZoom.PhotoTransform(rect, 2, 0.75, 0.5);
+        var puntoX = rect.X + 0.75 * rect.W;
+        Check($"foto 2x: el centro elegido queda en el centro del rectangulo (escala {sc}, dx {dx}, dy {dy})",
+            sc == 2 && Cerca(sc * puntoX + dx, rect.X + rect.W / 2) && Cerca(sc * (rect.Y + rect.H / 2) + dy, rect.Y + rect.H / 2));
+
+        // Runtime: igual que el track, ni se guarda ni viaja ni sobrevive a vaciar.
+        var foto = SectorCon(@"D:\fotos\zoom.jpg", 0, 0, 100, false);
+        var otro = SectorCon(@"D:\fotos\otra.jpg", 0, 0, 100, false);
+        LayoutNode raiz = new SplitNode(SplitOrientation.Horizontal, foto, otro);
+        var archivo = Path.Combine(Path.GetTempPath(), "probe-zoom-imagen.mboard");
+        BoardStore.SaveTo(archivo, [new TabData("Board 1", raiz)], 0);
+        foto.ImageZoom = 3;
+        foto.ImageCenterX = 0.2;
+        Check("zoom de la imagen NO es un cambio sin guardar", BoardStore.MatchesFile(archivo, [new TabData("Board 1", raiz)]));
+        var vm = new BoardViewModel();
+        vm.ReplaceRoot(raiz);
+        vm.SwapMedia(foto, otro);
+        Check("intercambiar: el zoom de la imagen NO viaja", otro.ImageZoom == 1 && otro.ImageCenterX == 0.5);
+        otro.ImageZoom = 4;
+        otro.TrackZoom = 4;
+        otro.ResetZoom();
+        Check("ResetZoom (tecla 0) suelta los DOS zooms", otro.ImageZoom == 1 && otro.TrackZoom == 1);
+        otro.ImageZoom = 4;
+        otro.Unload();
+        Check("vaciar el sector suelta el zoom de la imagen", otro.ImageZoom == 1 && otro.ImageCenterY == 0.5);
     }
 
     /// <summary>Fraccion del board que ocupa una hoja: el producto de los ratios hasta la raiz.</summary>
