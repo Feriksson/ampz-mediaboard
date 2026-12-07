@@ -1329,7 +1329,7 @@ public partial class MainWindow : Window
         new("L", "Prender / apagar loop"),
         new("P", "Loop ida y vuelta"),
         new("F", "Expandir / restaurar el sector (Esc restaura)"),
-        new("Rueda", "Sobre el track: zoom alrededor del cursor (Shift: correr)"),
+        new("Rueda", "Zoom alrededor del cursor: sobre la imagen (arrastrar: mover) o sobre el track (Shift: correr)"),
         new("0", "Zoom del sector a 1× (o click en el chip “N×”)"),
         new("Shift+click mute", "Solo"),
         new("Doble click", "Copiar el path del archivo"),

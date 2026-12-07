@@ -54,6 +54,12 @@
                                    TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <!-- Zoom de la imagen ("2×"): solo con zoom, click = volver a 1×. En la
+                             CABECERA y no sobre el video: el VideoView es un HWND y taparía cualquier
+                             elemento de WPF que se le ponga encima (airspace). Ver SyncZoomChips. -->
+                        <Button x:Name="ImageZoomChip" Margin="0,0,4,0" Visibility="Collapsed"
+                                Style="{DynamicResource ZoomChip}"
+                                AutomationProperties.AutomationId="ImageZoomChip" />
                         <!-- Elegir el archivo sin arrastrar. Va PRIMERO porque es la acción de
                              "traer contenido": el resto de los botones operan sobre lo que ya
                              hay. En el diálogo se puede pegar un path completo y dar Enter. -->
@@ -169,8 +175,10 @@
                 </Grid>
             </Border>
 
-            <!-- ══ Área de media ══ -->
-            <Grid Grid.Row="1" Background="Black">
+            <!-- ══ Área de media ══
+                 Recibe la rueda (zoom de la imagen) y el arrastre (paneo con zoom): ver
+                 SectorView "Zoom de la imagen". Background no nulo = hit-testeable aun vacía. -->
+            <Grid x:Name="MediaArea" Grid.Row="1" Background="Black">
                 <vlc:VideoView x:Name="Video" Visibility="Collapsed" />
 
                 <!-- ⚠ El marco RECORTA: el Ken Burns y el punch-in agrandan la imagen (RenderTransform),
@@ -200,9 +208,16 @@
                             </Image.Effect>
                         </Image>
                     </Border>
-                    <Image x:Name="Still" Stretch="Uniform" Visibility="Collapsed"
-                           RenderTransformOrigin="0.5,0.5"
-                           Source="{Binding ImageSource}" />
+                    <!-- ⚠ El ZOOM de la rueda va en este PADRE y no en la Image: la Image ya anima su
+                         propio RenderTransform y su origen (Ken Burns, punch-in). Así se COMPONEN
+                         (efecto adentro, zoom afuera) sin pisarse, el recorte sigue en StillFrame y
+                         el fondo desenfocado (hermano, afuera de este Grid) queda quieto. La matriz la
+                         pone SectorView.ApplyPhotoZoom (no está bindeada). -->
+                    <Grid x:Name="StillZoomHost">
+                        <Image x:Name="Still" Stretch="Uniform" Visibility="Collapsed"
+                               RenderTransformOrigin="0.5,0.5"
+                               Source="{Binding ImageSource}" />
+                    </Grid>
                 </Grid>
 
                 <!-- ══ Audio: ícono + nombre ══

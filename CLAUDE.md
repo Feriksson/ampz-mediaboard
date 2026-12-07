@@ -326,6 +326,35 @@ cursor, corrimiento, seguimiento). Estado `TrackZoom`/`TrackViewStartMs` ↔ DPs
 - Chip "N×" del track: en el transporte, al lado del reloj (`SectorView.SyncZoomChips`).
 - Regresión: `BoardProbe` 29 (puro + runtime). El dibujo NO tiene prueba automática.
 
+**Imagen** (rueda sobre la foto o el video, 1×..8×; arrastre = paneo, solo con zoom): reglas puras en
+`Controls/ImageZoom.cs`. Estado `ImageZoom` + centro NORMALIZADO 0..1 (`ImageCenterX/Y`), no píxeles:
+sirve igual para foto y video y sobrevive a que cambie el archivo que suena (ping-pong ≤ 720p) o el
+tamaño del sector (expandir, F11). Ancla y paneo se miden contra el rectángulo `Uniform` donde la imagen
+se ve de verdad (`FitRect`), en DIP (con escalado de Windows, `GetPosition` NO son píxeles).
+- **Foto**: `MatrixTransform` propia en `StillZoomHost`, PADRE de `Still`. ⚠ No en la Image: ella anima su
+  transform/origen (Ken Burns, punch-in); así se componen. Recorte en `StillFrame`; el fondo desenfocado
+  es hermano y queda quieto.
+- ⚠ **Video = crop de libvlc en vivo** (`MediaPlayer.CropGeometry = "WxH+X+Y"` en píxeles del archivo,
+  mismo aspecto que el original → VLC lo estira al mismo rectángulo). Un transform de WPF NO sirve
+  (HWND, airspace). Verificado en la app real (libvlc 3.0.23): el recorte se ve al instante, sin reabrir;
+  `player.Size(0, …)` sigue dando el tamaño del ARCHIVO con el crop puesto; null lo quita.
+- ⚠ **El crop es del PLAYER**: uno nuevo arranca sin recorte. `SectorView.HookVideoCrop` lo re-aplica en el
+  evento `Vout` (recién ahí se conoce el tamaño): Remount al partir/cerrar (el zoom se conserva),
+  `SwitchPlayback` del ping-pong, `RestartFrom`. ⚠ El `sender` de los eventos de LibVLCSharp es su
+  `MediaPlayerEventManager`, NO el MediaPlayer: el player va por clausura (con `sender as MediaPlayer` no
+  se re-aplicaba nunca). El evento llega en hilo de VLC → al Dispatcher, nunca libvlc ahí. Expandir/F11
+  no re-montan: el crop (en píxeles del archivo) sigue valiendo. Intercambiar/fijar = 1× (Unload).
+- ⚠ **La rueda y el mouse SÍ llegan a WPF sobre el video** (medido con la app: bajo el cursor hay una
+  ventana `Static` hija de la app, y los `zoom image wheel …` del DiagLog salen igual): VLC corre con
+  `EnableMouseInput = false` y Windows sube WM_MOUSEWHEEL al padre, como el doble click. El paneo captura
+  el mouse (`MediaArea.CaptureMouse`) recién al superar el umbral de arrastre: click y doble click
+  (copiar path) siguen andando con zoom, y el arrastre para intercambiar sigue siendo de la cabecera.
+- Audio (♫), vacío y ausente: sin zoom de imagen (la rueda no hace nada); el track sí.
+- Chip "N×" de la imagen: en la CABECERA (no sobre el video: airspace).
+- DiagLog: `zoom track …`, `zoom image wheel … ancla=…`, `zoom image … crop=WxH+X+Y src=WxH`, `… foto centro=…`.
+- Regresión: `BoardProbe` 30 (puro + runtime). El crop real, el transform y la rueda sobre el HWND NO
+  tienen prueba automática (humo a mano con DiagLog + PrintWindow).
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -380,7 +409,7 @@ guardar. **La pestaña activa se persiste (`ActiveTab`) pero NO es cambio sin gu
 
 **`DiagLog`** (`DiagLog.cs`): apagado salvo `AMPZ_DIAG_LOG=<archivo>`. Líneas: `switch`, `open`,
 `audio`, `audiostate` (readback sin escribir, ~2 s), `move`, `tabdrag`, `viewreparent`, `freeze`,
-`play`, `pppos`. Regresión pestañas: `tools/test-tabs.ps1` (el "•" se compara como `[char]0x2022`:
+`play`, `pppos`, `zoom`. Regresión pestañas: `tools/test-tabs.ps1` (el "•" se compara como `[char]0x2022`:
 `.ps1` sin BOM).
 
 ### Panel fijado (`Board/PinnedDock.cs`)
@@ -526,6 +555,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | `L` | Prender/apagar loop |
 | `F` | Expandir / restaurar el sector seleccionado (también ⤢); `Esc` restaura |
 | Rueda sobre el track | Zoom del track alrededor del cursor; Shift+rueda: correr la ventana |
+| Rueda sobre la imagen | Zoom de la foto/video alrededor del cursor; arrastrar: mover (solo con zoom) |
 | `0` | Zoom del sector seleccionado a 1× (también click en el chip "N×") |
 | `P` | Loop ida y vuelta (también ⇄) |
 | `Ctrl+T` / `Ctrl+W` | Agregar / quitar pestaña (sin preguntar). También `+`, ×, click del medio |
@@ -571,14 +601,14 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `Slideshow` |
 | `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor` |
-| `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom` |
+| `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom`, `ImageZoom` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
 | `tools/` | Scripts y pruebas (abajo) |
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track), `RestartProbe` (reinicio
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen), `RestartProbe` (reinicio
   del loop, toca VLC), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
