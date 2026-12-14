@@ -42,7 +42,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// El sector seleccionado de TODA la app: el del panel o el de la pestaña activa. Hay uno
-    /// solo (ver <see cref="OnBoardSelectionChanged"/>), así Espacio, A/B, L y Ctrl+V saben a
+    /// solo (ver <see cref="OnBoardSelectionChanged"/>), así A/B, L, F y Ctrl+V saben a
     /// quién hablarle viva donde viva.
     /// </summary>
     private SectorNode? SelectedSector => _dock.Board.Selected ?? Board.Selected;
@@ -124,6 +124,10 @@ public partial class MainWindow : Window
         DistributeButton.Click += (_, _) => Board.Distribute();
         RunOnceButton.Click += (_, _) => RunAllOnce();
         SlideshowButton.Click += (_, _) => ToggleSlideshow();
+        SlowerButton.Click += (_, _) => SetSpeed(PlaybackSpeed.Slower(SectorNode.GlobalRate));
+        FasterButton.Click += (_, _) => SetSpeed(PlaybackSpeed.Faster(SectorNode.GlobalRate));
+        SpeedButton.Click += (_, _) => SetSpeed(PlaybackSpeed.Normal);
+        SyncSpeedUi();
         HelpList.ItemsSource = ShortcutHelp;
         AssociateButton.Click += (_, _) => Associate();
 
@@ -413,6 +417,36 @@ public partial class MainWindow : Window
         // En medio de un arrastre no se cierra nada: la pestaña arrastrada podría ser esa.
         if (_tabDrag is { Active: true }) return;
         if ((sender as FrameworkElement)?.DataContext is BoardTab tab && _tabs.Contains(tab)) CloseTab(tab);
+    }
+
+    #endregion
+
+    #region Velocidad de reproducción global
+
+    /// <summary>
+    /// Cambia la velocidad de TODOS los clips de la app: la escribe en el valor global
+    /// (<see cref="SectorNode.GlobalRate"/>, que leen los players nuevos al arrancar) y la empuja a
+    /// cada sector existente — todas las pestañas, no solo la activa: las de fondo están pausadas,
+    /// pero al volver tienen que sonar a la velocidad que se ve en la barra. Barato (un SetRate por
+    /// sector). ⚠ Runtime: no pasa por SerializeDocument, así que no es un cambio sin guardar.
+    /// </summary>
+    private void SetSpeed(double rate)
+    {
+        SectorNode.GlobalRate = rate;
+        foreach (var tab in _tabs)
+            foreach (var sector in tab.Board.AllSectors) sector.ApplyRate();
+        foreach (var sector in _dock.Board.AllSectors) sector.ApplyRate();
+        DiagLog.Write($"speed {SectorNode.GlobalRate}");
+        SyncSpeedUi();
+    }
+
+    private void SyncSpeedUi()
+    {
+        var rate = SectorNode.GlobalRate;
+        SpeedLabel.Text = PlaybackSpeed.Label(rate);
+        SpeedButton.Tag = rate != PlaybackSpeed.Normal ? "on" : null;
+        SlowerButton.IsEnabled = rate > PlaybackSpeed.Steps[0];
+        FasterButton.IsEnabled = rate < PlaybackSpeed.Steps[^1];
     }
 
     #endregion
@@ -1324,13 +1358,15 @@ public partial class MainWindow : Window
     /// </summary>
     private static readonly KeyValuePair<string, string>[] ShortcutHelp =
     [
-        new("Espacio", "Play / pausa del sector seleccionado"),
+        new("Espacio", "Pausar / reanudar TODOS los clips (pestaña + panel; no corta “correr una vez”)"),
         new("A / B", "Marker de inicio / fin en el playhead"),
         new("L", "Prender / apagar loop"),
         new("P", "Loop ida y vuelta"),
         new("F", "Expandir / restaurar el sector (Esc restaura)"),
         new("Rueda", "Zoom alrededor del cursor: sobre la imagen (arrastrar: mover) o sobre el track (Shift: correr)"),
         new("0", "Zoom del sector a 1× (o click en el chip “N×”)"),
+        new("- / +", "Velocidad de TODOS los clips: más lenta / más rápida (0,25× … 2×)"),
+        new("1", "Velocidad a 1× (o click en el valor de la barra)"),
         new("Shift+click mute", "Solo"),
         new("Doble click", "Copiar el path del archivo"),
         new("Ctrl+V", "Cargar el archivo del portapapeles"),
@@ -1561,17 +1597,38 @@ public partial class MainWindow : Window
                 SalirDePantallaCompleta();
                 e.Handled = true;
                 return;
+
+            // Espacio = pausar / reanudar TODO lo visible (pestaña activa + panel), no el sector
+            // seleccionado (decisión del usuario; el ▶ de cada sector sigue siendo por sector). Va
+            // antes del guard: tiene que andar sin nada seleccionado. NO cancela "correr todo una
+            // vez": ver Board/PlayAll y SectorNode.PauseForAll.
+            case Key.Space:
+                PlayAll.Toggle(RunOnce.Scope(Board, _dock.Board));
+                e.Handled = true;
+                return;
+
+            // Velocidad global: - / + un paso (fila de arriba y teclado numérico), 1 = volver a 1×.
+            // ⚠ - y + y no [ ]: en el teclado latinoamericano/español los corchetes van con AltGr
+            // (y la tecla "física" de [ es otra), mientras que - y + son teclas propias en todos.
+            // Sin modificadores: Ctrl+1 es "ir a la pestaña 1" y Shift++ es otra tecla.
+            case Key.OemMinus or Key.Subtract when Keyboard.Modifiers == ModifierKeys.None:
+                SetSpeed(PlaybackSpeed.Slower(SectorNode.GlobalRate));
+                e.Handled = true;
+                return;
+            case Key.OemPlus or Key.Add when Keyboard.Modifiers == ModifierKeys.None:
+                SetSpeed(PlaybackSpeed.Faster(SectorNode.GlobalRate));
+                e.Handled = true;
+                return;
+            case Key.D1 or Key.NumPad1 when Keyboard.Modifiers == ModifierKeys.None:
+                SetSpeed(PlaybackSpeed.Normal);
+                e.Handled = true;
+                return;
         }
 
         if (SelectedSector is not { } sector) return;
 
         switch (e.Key)
         {
-            case Key.Space:
-                sector.TogglePlay();
-                e.Handled = true;
-                break;
-
             // A y B fijan los markers DONDE ESTÁ EL PLAYHEAD. Es el flujo real de marcar una
             // zona: mirás el clip, y en el momento exacto apretás la tecla. Buscar el frame
             // arrastrando el marker a ojo es mucho más lento y mucho menos preciso.

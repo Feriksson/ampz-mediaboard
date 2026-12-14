@@ -119,6 +119,53 @@
 
                     <Border Width="1" Background="#2E2E3A" Margin="8,2,8,2" />
 
+                    <!-- ══ Velocidad de reproducción GLOBAL ══
+                         UNA para todos los clips de la app (decisión del usuario). Pasos fijos
+                         0,25× … 2× (Media/PlaybackSpeed). "-" / "+" cambian un paso (también las
+                         teclas - y +); el valor del medio vuelve a 1× (también la tecla 1) y se pinta
+                         "apretado" (Tag="on", lo pone MainWindow.SyncSpeedUi) cuando NO es 1×.
+                         De tiempo de ejecución: no se guarda ni pinta el "•".
+                         Focusable=False: un click no le deja el foco a un botón de la barra. -->
+                    <StackPanel x:Name="SpeedPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Velocidad" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"
+                                   Foreground="{StaticResource DimTextBrush}" />
+                        <Button x:Name="SlowerButton" Content="-" Style="{StaticResource ToolbarButton}"
+                                Padding="8,0" Margin="0,0,2,0" Focusable="False"
+                                AutomationProperties.AutomationId="SlowerButton"
+                                AutomationProperties.Name="Más lento"
+                                ToolTip="Más lento (tecla -)" />
+                        <Button x:Name="SpeedButton" Height="26" Width="46" Margin="0,0,2,0" Focusable="False"
+                                Foreground="{StaticResource TextBrush}" FontSize="11" FontFamily="Consolas" Cursor="Hand"
+                                AutomationProperties.AutomationId="SpeedButton"
+                                AutomationProperties.Name="Velocidad de reproducción"
+                                ToolTip="Velocidad de todos los clips · click o tecla 1: volver a 1×">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bg" Background="#2A2A34" CornerRadius="4">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bg" Property="Background" Value="#3A3A48" />
+                                        </Trigger>
+                                        <Trigger Property="Tag" Value="on">
+                                            <Setter TargetName="Bg" Property="Background" Value="{StaticResource AccentBrush}" />
+                                            <Setter Property="Foreground" Value="#0E1620" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <TextBlock x:Name="SpeedLabel" Text="1×" />
+                        </Button>
+                        <Button x:Name="FasterButton" Content="+" Style="{StaticResource ToolbarButton}"
+                                Padding="8,0" Margin="0,0,0,0" Focusable="False"
+                                AutomationProperties.AutomationId="FasterButton"
+                                AutomationProperties.Name="Más rápido"
+                                ToolTip="Más rápido (tecla +)" />
+                    </StackPanel>
+
+                    <Border Width="1" Background="#2E2E3A" Margin="8,2,8,2" />
+
                     <!-- ══ Volumen general del board ══
                          ESCALA el volumen de cada sector (sector × master / 100), nunca lo pisa:
                          la mezcla que armaste se conserva. Es de la pestaña ACTIVA — el
