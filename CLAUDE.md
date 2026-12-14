@@ -297,6 +297,27 @@ intervalo si corre el slideshow, si no 10 s) / Punch-in (108→100% + fundido, 6
 - Regresión: `BoardProbe` 25 (persistencia, snapshot, ciclo) y 26 (regla del fondo, escala). La animación
   y el fondo NO tienen prueba automática (humo a mano con capturas de la ventana).
 
+### Nota por sector (📝 en la cabecera) — `SectorNode.Note` + `SectorView` región "Nota del sector"
+
+Texto libre ("rs256 + gppfan") para comparar resultados lado a lado. Se ve en la **tira de
+información**: una fila PROPIA del sector entre la cabecera y el video (`InfoStrip`, `Grid.Row=1`).
+- ⚠ **Nunca sobre el video** (airspace): la tira achica el video lo que ocupa. Sin nota y sin editar
+  se COLAPSA entera (cero píxeles): un board sin notas se ve igual que antes. El 📝 (U+1F4DD,
+  verificado en "Segoe UI Symbol") aparece solo con clip (presente o ausente) y queda "apretado" con nota.
+- Editar: 📝 o click en la tira. Enter / click afuera / irse a otra ventana confirma, Esc descarta
+  (mismo patrón que renombrar pestañas: el `LostKeyboardFocus` solo NO alcanza, se cuelga del
+  `PreviewMouseDown`/`Deactivated` de la ventana mientras edita). Al cerrar devuelve el foco a la
+  ventana SOLO si seguía en la caja. Mientras la caja tiene foco, los atajos se saltean
+  (`Keyboard.FocusedElement is TextBox` en `OnPreviewKeyDown`; verificado tipeando "a - 1 b+").
+- Dato del CLIP, como el efecto de foto: viaja en `MediaSnapshot`, `Unload` la borra,
+  `Relink`/`Remount`/`Restore` la conservan (⚠ `Remount` pasa por `Load` → `Unload`: la guarda antes).
+  Siempre normalizada (`SectorNode.NormalizeNote`: una línea, sin bordes, vacío = null), la MISMA
+  función al editar, escribir y normalizar lo leído. Persistida `"Note"` solo con texto y solo en
+  sectores con path; editarla es cambio sin guardar. Sector vacío: sin nota (`SetNote` la ignora).
+- La cabecera pasó de margen fijo a dos columnas (título `*` | botones `Auto`): agregar un botón ya
+  no obliga a recalcular un margen a mano.
+- Regresión: `BoardProbe` 33. La tira y la edición NO tienen prueba automática (humo a mano por UIA).
+
 ### Archivos de audio (`MediaKind.Audio`) — ♫ + nombre
 
 mp3, wav, flac, ogg/oga, opus, m4a (ALAC incluido), aac, wma, aiff/aif, ac3, mka, ape, wv (MIDI no: VLC
@@ -386,6 +407,72 @@ se ve de verdad (`FitRect`), en DIP (con escalado de Windows, `GetPosition` NO s
 - DiagLog: `zoom track …`, `zoom image wheel … ancla=…`, `zoom image … crop=WxH+X+Y src=WxH`, `… foto centro=…`.
 - Regresión: `BoardProbe` 30 (puro + runtime). El crop real, el transform y la rueda sobre el HWND NO
   tienen prueba automática (humo a mano con DiagLog + PrintWindow).
+
+### Metadata de ComfyUI — lector (`Media/Comfy/`)
+
+Portado de ampz-mediatagger (Core + Infrastructure `Comfy`), **copiado**: sin referencia de proyecto,
+sin código compartido. Sin el exportador "guardar workflow en ComfyUI".
+- `ComfyMetadataReader.Read`: el formato por los PRIMEROS BYTES (⚠ nunca la extensión) → PNG
+  (`tEXt`/`zTXt`/`iTXt` antes del primer `IDAT`), JPEG/WebP (textos EXIF IFD0 `workflow:{json}` y `COM`),
+  MP4/MOV (`moov/udta/meta` mdta keys, `©cmt`, VideoHelperSuite), Matroska/WebM (`SimpleTag`,
+  `COMMENT`, `SeekHead` tras cluster de tamaño desconocido). Solo BCL, sin ffmpeg, con SEEK: nunca lee
+  los datos del media. Corrupto/cortado = sin grafo, jamás tira (`ComfyProbe` lo martilla).
+- `ComfyMetadata(Workflow, Prompt)`: texto JSON. Workflow = grafo del EDITOR (widgets POSICIONALES);
+  Prompt = grafo de la API (`id → class_type + inputs` con nombre).
+- ⚠ **NaN / Infinity**: ComfyUI (json de Python) los escribe PELADOS; `JsonDocument` los rechaza y
+  mediatagger perdía el grafo entero. `ComfyJson.Sanitize` los pasa a `null` FUERA de strings, solo si
+  el parseo estricto falló. Se pierde ese valor, no el grafo.
+- `ComfyMetadataCache`: lectura en el pool (`ReadAsync`), caché LRU de 64 por (ruta en mayúsculas,
+  tamaño, mtime). Nunca tira: errores a `ampz-crash.log` `[comfy]` + DiagLog `comfy error`; DiagLog
+  `comfy <archivo> workflow=… prompt=… Nms` por lectura real.
+- Regresión: `tools/ComfyProbe` (binarios sintéticos armados en memoria, portados de los tests de
+  mediatagger + NaN + caché). `dotnet run --project tools/ComfyProbe -- <archivos>` además relee
+  archivos reales (control a mano; nunca se copian al repo).
+
+### Metadata de ComfyUI — explorador (ⓘ en la cabecera) — `Controls/Comfy/`
+
+`SectorNode.Comfy` (runtime: no se persiste, no viaja en `MediaSnapshot`; `Unload` la suelta, `Remount`
+la conserva para que la tira no parpadee) se lee al cargar cada clip/imagen, fuera del hilo de UI y con
+caché. El ⓘ (U+24D8, verificado en "Segoe UI Symbol") aparece SOLO si el archivo trae grafos.
+- Abre `ComfyInspectorWindow`: ventana PROPIA no modal (⚠ es la forma de esquivar el airspace: nada sobre
+  el video), una por archivo (abrirla de nuevo la trae al frente), con dueño = la ventana principal
+  (`BeginFastClose` cierra las `OwnedWindows` antes de esconderse: esconder al dueño no las esconde).
+- Pestañas Workflow / Prompt (abre en Prompt si está), árbol perezoso (`JsonTreeNode`, portado de
+  mediatagger), búsqueda en claves y valores (`JsonTreeSearch`; Enter/F3 siguiente, Shift anterior,
+  Ctrl+F, Esc limpia y después cierra), detalle con valor entero + ruta, Copiar valor / Copiar JSON
+  (`SetDataObject(..., copy: true)`; portapapeles ocupado = mensaje, no excepción).
+- **Fijar campos**: checkbox en cada input LITERAL de un nodo del **Prompt** (raíz → nodo → `inputs` →
+  input). ⚠ Identidad = **(class_type, input)** (`ComfyFieldKey`, "KSampler › steps"), NUNCA una ruta
+  JSON ni el id/título del nodo: cambian de un workflow a otro. Los links `["id", slot]` no se fijan. El
+  **Workflow es solo lectura** (widgets posicionales, sin nombre); mapearlos por `inputs[].widget.name`
+  se descartó por poco confiable. Un archivo con solo Workflow lo dice en la pista de la pestaña.
+- La lista vive en `ComfyFieldPicks` (estática, del DOCUMENTO). ⚠ Su evento estático `Changed` solo lo
+  escuchan MainWindow y los exploradores ABIERTOS (`Detach` en `Closed`); tildar un campo tilda el mismo
+  en los otros nodos de esa clase y en los otros exploradores.
+- Regresión: `ComfyProbe` 8–9 (árbol, búsqueda, identidad, sincronía, Detach). La ventana NO tiene prueba
+  automática.
+
+### Campos de ComfyUI fijados sobre cada media — `ComfyFields` + `SectorView.SyncComfyFields`
+
+Lo tildado en el explorador se ve en TODA media (pestañas + panel) que lo tenga, en la tira de
+información (la misma fila de la nota, debajo de ella): `label: valor` compactos en un `WrapPanel`.
+- ⚠ Nunca sobre el video (airspace): misma fila propia que la nota; sin nota ni campos, colapsada.
+- Lista del DOCUMENTO (`ComfyFieldPicks`, como `SlideshowSeconds`): `"ComfyFields": [{"Node","Input"}]`
+  en la raíz SOLO si no está vacía, normalizada (`ComfyFields.Normalize`: sin vacíos ni repetidos, en
+  orden) al escribir y al leer; pasa por `SerializeDocument`/`MatchesFile`/`SaveTo` → fijar, soltar o
+  reordenar es cambio sin guardar. "Nuevo" la vacía, "Abrir" la toma del archivo.
+- Al cambiar la lista, MainWindow rearma TODAS las tiras recorriendo el árbol visual
+  (`SectorView.RefreshComfyFields`) — ⚠ las vistas no se cuelgan del evento estático (las retendría).
+- `ComfyFields.Resolve(prompt, lista)`: por cada campo, los nodos con ese class_type que tienen ese input,
+  ordenados por id numérico; varios → `steps: 20 / 8`. Etiqueta = input, o `Nodo › input` si dos campos
+  comparten nombre de input. Un campo que la media no tiene no se muestra. Strings en una línea, números
+  y bools tal cual; recorte a 260 px con "…" y tooltip con todo.
+- Links: ⚠ link = `["id" (STRING), slot entero]` (un `[4, 1]` numérico es literal). Se sigue hasta 2
+  saltos (best effort): en el nodo apuntado, el input literal del MISMO nombre; si no, su ÚNICO literal;
+  si no tiene literales y un solo link, se sigue. Si es ambiguo: `→ nodo N` (no se inventa cuál).
+- Se parsea el Prompt en el hilo de UI SOLO al cambiar la lista o el clip (decenas de KB), nunca en el tick.
+- Regresión: `ComfyProbe` 10 (resolución, links, etiquetas, lista), `BoardProbe` 34 (persistencia y "•").
+  La tira NO tiene prueba automática.
 
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
@@ -485,7 +572,7 @@ guardar. **La pestaña activa se persiste (`ActiveTab`) pero NO es cambio sin gu
 ### Mover media entre sectores = INTERCAMBIAR (`BoardViewModel.SwapMedia`)
 
 Soltar sobre ocupado reacomoda, no destruye. Viaja `SectorNode.MediaSnapshot` (path, posición,
-markers, volumen, mute, ping-pong, efecto de foto), **nunca el `MediaPlayer`** (atado a su HWND). ⚠ Tomar las DOS fotos
+markers, volumen, mute, ping-pong, efecto de foto, nota), **nunca el `MediaPlayer`** (atado a su HWND). ⚠ Tomar las DOS fotos
 antes de restaurar ninguna. Asa = cabecera (con umbral de arrastre, botones excluidos). ⚠ El origen
 viaja en un campo estático (`SectorView._dragSource`), no en el `DataObject` (COM); se limpia en `finally`.
 
@@ -543,14 +630,14 @@ pregunta (un aviso innecesario se aprende a ignorar).
 ### Formato `.mboard` v2 (`BoardStore`, con DTOs propios)
 
 ```
-{ "Version": 2, "ActiveTab": 0, "SlideshowSeconds": 25, "Tabs": [ { "Name": "Board 1", "MasterVolume": 40, "Root": {…} } ], "Dock": {…} }
+{ "Version": 2, "ActiveTab": 0, "SlideshowSeconds": 25, "ComfyFields": [ { "Node": "KSampler", "Input": "steps" } ], "Tabs": [ { "Name": "Board 1", "MasterVolume": 40, "Root": {…} } ], "Dock": {…} }
 ```
 
 - Se escribe siempre v2. El formato viejo (árbol en la raíz, master en el nodo raíz) se lee como UNA
   pestaña con el nombre del archivo.
 - ⚠ El formato se detecta mirando el JSON (`Tabs`/`Version` en la raíz), no con try/catch: un v2 roto
   leído como viejo cargaría vacío y pisaría el bueno. v2 sin pestañas = corrupto.
-- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Dock`, `SlideshowSeconds` ≠ 10) se escriben solo si difieren del
+- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Note` con texto, `Dock`, `SlideshowSeconds` ≠ 10, `ComfyFields` no vacía) se escriben solo si difieren del
   default, para que archivos viejos comparen igual.
 
 ### ⚠ Archivo ausente: la referencia NO se descarta
@@ -635,15 +722,17 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `PlayAll`, `Slideshow` |
 | `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor`, `PlaybackSpeed` |
+| `Media/Comfy/` | Lector de metadata de ComfyUI: `ComfyMetadataReader` (+ caché), lectores PNG/EXIF/MP4/Matroska, `ComfyJson`, `ComfyFields` (campos fijados) |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom`, `ImageZoom` |
+| `Controls/Comfy/` | Explorador de ComfyUI: `ComfyInspectorWindow`, `ComfyInspectorViewModel`, `JsonTreeNode`, `JsonTreeSearch` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
 | `tools/` | Scripts y pruebas (abajo) |
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global), `RestartProbe` (reinicio
-  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector, campos de ComfyUI fijados), `RestartProbe` (reinicio
+  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio), `ComfyProbe` (lector de ComfyUI sobre binarios sintéticos, explorador y campos fijados, sin ventana). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.

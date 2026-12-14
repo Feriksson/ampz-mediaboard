@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using AmpzMediaBoard.Board;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
+using AmpzMediaBoard.Media.Comfy;
 using LibVLCSharp.Shared;
 using MediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
@@ -113,6 +114,17 @@ public partial class SectorView : UserControl
         PingPongButton.Click += (_, _) => _node?.TogglePingPong();
         // ✨: el siguiente efecto del ciclo. El cambio vuelve por OnNodeChanged, que lo reproduce.
         PhotoEffectButton.Click += (_, _) => { if (_node is not null) _node.PhotoEffect = PhotoEffects.Next(_node.PhotoEffect); };
+
+        // Nota del sector: 📝 o click en la tira = editar. Ver la región "Nota del sector".
+        NoteButton.Click += (_, _) => { if (_editingNote) CommitNoteEdit(); else BeginNoteEdit(); };
+        ComfyButton.Click += (_, _) =>
+        {
+            if (_node is { MediaPath: { } path, Comfy: { } comfy })
+                AmpzMediaBoard.Controls.Comfy.ComfyInspectorWindow.ShowFor(Window.GetWindow(this), path, comfy);
+        };
+        NoteRow.MouseLeftButtonDown += OnInfoStripMouseDown;
+        NoteBox.KeyDown += OnNoteBoxKeyDown;
+        NoteBox.LostKeyboardFocus += (_, _) => { if (_editingNote) CommitNoteEdit(); };
 
         // Los transforms del efecto de foto son NUESTROS (ninguno bindeado): se crean una vez y
         // se animan con BeginAnimation. Ver PlayPhotoEffect.
@@ -297,6 +309,8 @@ public partial class SectorView : UserControl
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_node is not null) _node.PropertyChanged -= OnNodeChanged;
+        // Una edición a medias era de la nota del nodo VIEJO: se descarta, no se le pega al nuevo.
+        if (_editingNote) EndNoteEdit();
 
         _node = DataContext as SectorNode;
 
@@ -308,6 +322,9 @@ public partial class SectorView : UserControl
         SyncExpand();
         SyncPhotoEffect();
         SyncZoomChips();
+        SyncNote();
+        SyncComfy();
+        SyncComfyFields();
         // Vista nueva sobre un nodo con zoom (Rebuild al partir/cerrar otro sector): re-aplicarlo.
         QueueImageZoom();
     }
@@ -331,6 +348,13 @@ public partial class SectorView : UserControl
                 break;
             case nameof(SectorNode.TrackZoom):
                 SyncZoomChips();
+                break;
+            case nameof(SectorNode.Note):
+                SyncNote();
+                break;
+            case nameof(SectorNode.Comfy):
+                SyncComfy();
+                SyncComfyFields();
                 break;
             case nameof(SectorNode.ImageZoom):
             case nameof(SectorNode.ImageCenterX):
@@ -405,6 +429,10 @@ public partial class SectorView : UserControl
         CopyPathButton.Visibility = movable ? Visibility.Visible : Visibility.Collapsed;
         Header.Cursor = movable ? Cursors.SizeAll : Cursors.Arrow;
         SyncHeader();
+        // Vaciar el sector (⏏) en plena edición la corta: ya no hay clip al que anotarle nada.
+        if (_editingNote && !movable) EndNoteEdit();
+        SyncNote();
+        SyncComfyFields();
         EmptyHint.Visibility = kind == MediaKind.None && missing is null
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -511,7 +539,8 @@ public partial class SectorView : UserControl
     private void OnSectorDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject source &&
-            (FindAncestor<ButtonBase>(source) is not null ||
+            (InfoStrip.IsAncestorOf(source) ||
+             FindAncestor<ButtonBase>(source) is not null ||
              FindAncestor<Slider>(source) is not null ||
              FindAncestor<LoopTimeline>(source) is not null))
             return;
@@ -751,6 +780,218 @@ public partial class SectorView : UserControl
         MuteButton.ToolTip = silent ? SilentPingPongTip : MuteTip;
         VolumeSlider.ToolTip = silent ? SilentPingPongTip : VolumeTip;
     }
+
+    #region Metadata de ComfyUI (ⓘ)
+
+    /// <summary>El ⓘ aparece solo si el archivo trae grafos de ComfyUI. Cabecera pura, WPF.</summary>
+    private void SyncComfy()
+    {
+        ComfyButton.Visibility = _node?.Comfy is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Lo más ancho que ocupa UN campo en la tira antes de recortarse con "…" (un prompt entero no entra).</summary>
+    private const double ComfyFieldMaxWidth = 260;
+
+    /// <summary>Cuántos campos se mostraron la última vez: la tira se colapsa si no hay nota ni campos.</summary>
+    private int _comfyFieldCount;
+
+    /// <summary>
+    /// Rearma los "label: valor" de los campos FIJADOS (lista del documento, <see cref="ComfyFieldPicks"/>)
+    /// que el grafo Prompt de ESTA media tiene. Los que no tiene no se muestran; sin metadata, nada. Se
+    /// parsea el Prompt en el hilo de UI: son decenas de KB y solo corre al cambiar la lista o el clip
+    /// (nunca en el tick).
+    /// </summary>
+    private void SyncComfyFields()
+    {
+        var fields = _node is { Comfy.Prompt: { } prompt }
+            ? ComfyFields.Resolve(prompt, ComfyFieldPicks.Current)
+            : [];
+
+        ComfyFieldsPanel.Children.Clear();
+        foreach (var field in fields)
+        {
+            var text = new TextBlock
+            {
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 12, 0),
+                MaxWidth = ComfyFieldMaxWidth,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = $"{field.Key}\n{string.Join("\n", field.Values)}",
+            };
+            text.Inlines.Add(new System.Windows.Documents.Run(field.Label + ": ") { Foreground = (Brush)FindResource("DimTextBrush") });
+            text.Inlines.Add(new System.Windows.Documents.Run(string.Join(" / ", field.Values)) { Foreground = (Brush)FindResource("TextBrush") });
+            ComfyFieldsPanel.Children.Add(text);
+        }
+
+        _comfyFieldCount = fields.Count;
+        ComfyFieldsPanel.Visibility = fields.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncNote();   // decide si la tira entera se ve
+    }
+
+    /// <summary>
+    /// Cambió la lista de campos fijados: rearma la tira de CADA sector bajo <paramref name="root"/>
+    /// (pestañas —también las de fondo, que siguen en el árbol visual colapsadas— y panel). Recorre el
+    /// árbol visual en vez de colgar cada vista de un evento estático, que las retendría vivas después de
+    /// cada Rebuild (mismo motivo que <see cref="ReplayPhotoEffects"/>).
+    /// </summary>
+    public static void RefreshComfyFields(DependencyObject root)
+    {
+        var stack = new Stack<DependencyObject>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (current is SectorView view)
+            {
+                view.SyncComfyFields();
+                continue;
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++) stack.Push(VisualTreeHelper.GetChild(current, i));
+        }
+    }
+
+    #endregion
+
+    #region Nota del sector (📝)
+
+    /// <summary>La tira está mostrando la caja de edición de la nota.</summary>
+    private bool _editingNote;
+
+    /// <summary>La ventana a la que se le colgaron los "click afuera / irse a otra ventana" de la edición.</summary>
+    private Window? _noteWindow;
+
+    /// <summary>
+    /// La tira de información según el nodo: visible SOLO si hay algo que mostrar (nota) o se está
+    /// editando; colapsada, no ocupa ni un píxel. El 📝 aparece con un clip (presente o ausente) y
+    /// queda "apretado" cuando ya hay nota. WPF puro, en su propia fila: nada encima del video.
+    /// </summary>
+    private void SyncNote()
+    {
+        var movable = _node is { HasMedia: true } or { IsMissing: true };
+        var note = movable ? _node!.Note : null;
+
+        NoteButton.Visibility = movable ? Visibility.Visible : Visibility.Collapsed;
+        NoteButton.ToolTip = note is null ? "Agregar una nota al sector" : "Editar la nota del sector";
+        NoteButton.Background = note is null ? Brushes.Transparent : PinnedFill;
+        NoteButton.SetResourceReference(ForegroundProperty, note is null ? "DimTextBrush" : "AccentBrush");
+
+        NoteText.Text = note ?? string.Empty;
+        NoteText.ToolTip = note;
+        NoteText.Visibility = _editingNote ? Visibility.Collapsed : Visibility.Visible;
+        NoteBox.Visibility = _editingNote ? Visibility.Visible : Visibility.Collapsed;
+        NoteRow.Visibility = _editingNote || note is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        InfoStrip.Visibility = movable && (_editingNote || note is not null || _comfyFieldCount > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    /// <summary>Click en la tira (sobre la nota a la vista) = editarla, el mismo gesto que el 📝.</summary>
+    private void OnInfoStripMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_editingNote) return;   // el click es de la caja: posicionar el cursor, seleccionar
+        BeginNoteEdit();
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Abre la caja con la nota actual. Mismo patrón que renombrar una pestaña (MainWindow): foco
+    /// diferido (no prende sobre algo que todavía no terminó de hacerse visible) y confirmar con
+    /// un click en CUALQUIER otro lado o al irse a otra ventana — ⚠ el LostKeyboardFocus solo NO
+    /// alcanza: un click sobre algo no enfocable (el video, el fondo del board) no mueve el foco
+    /// de teclado, y la caja quedaba abierta tragándose el próximo atajo.
+    /// </summary>
+    private void BeginNoteEdit()
+    {
+        if (_editingNote || _node is not ({ HasMedia: true } or { IsMissing: true })) return;
+
+        _editingNote = true;
+        NoteBox.Text = _node.Note ?? string.Empty;
+        SyncNote();
+
+        _noteWindow = Window.GetWindow(this);
+        if (_noteWindow is not null)
+        {
+            _noteWindow.PreviewMouseDown += OnNoteWindowPreviewMouseDown;
+            _noteWindow.Deactivated += OnNoteWindowDeactivated;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (!_editingNote) return;
+            NoteBox.Focus();
+            NoteBox.SelectAll();
+        });
+    }
+
+    private void OnNoteBoxKeyDown(object sender, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Enter:
+                CommitNoteEdit();
+                e.Handled = true;
+                break;
+            case Key.Escape:
+                // Descartar: se cierra la caja SIN tocar la nota. ⚠ Handled: si no, el Esc
+                // seguiría hasta la ventana y además saldría de la expansión o de pantalla completa.
+                EndNoteEdit();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Un click fuera de la caja confirma. Preview y sin Handled: el click sigue su camino (si era
+    /// sobre otro botón, además lo aprieta). Sobre el propio 📝 no: ese click ya confirma en su
+    /// Click, y si confirmáramos acá el Click la volvería a abrir.
+    /// </summary>
+    private void OnNoteWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source &&
+            (NoteBox.IsAncestorOf(source) || ReferenceEquals(source, NoteBox) ||
+             NoteButton.IsAncestorOf(source) || ReferenceEquals(source, NoteButton))) return;
+        CommitNoteEdit();
+    }
+
+    private void OnNoteWindowDeactivated(object? sender, EventArgs e) => CommitNoteEdit();
+
+    /// <summary>Confirma lo tipeado (normalizado por el nodo: vacío = sin nota) y cierra la caja.</summary>
+    private void CommitNoteEdit()
+    {
+        if (!_editingNote) return;
+        var text = NoteBox.Text;
+        EndNoteEdit();
+        _node?.SetNote(text);
+        DiagLog.Write($"note {_node?.Title} = \"{_node?.Note}\"");
+    }
+
+    /// <summary>
+    /// Cierra la caja sin tocar la nota. Devuelve el foco a la ventana SOLO si seguía en la caja:
+    /// sin eso, el Espacio o la A siguientes no llegan a los atajos (se saltean con una caja de
+    /// texto enfocada); pero si el click que confirmó fue sobre OTRA caja (renombrar una pestaña,
+    /// la nota de otro sector), robarle el foco la rompería.
+    /// </summary>
+    private void EndNoteEdit()
+    {
+        _editingNote = false;
+        if (_noteWindow is not null)
+        {
+            _noteWindow.PreviewMouseDown -= OnNoteWindowPreviewMouseDown;
+            _noteWindow.Deactivated -= OnNoteWindowDeactivated;
+        }
+        var window = _noteWindow;
+        _noteWindow = null;
+        var hadFocus = NoteBox.IsKeyboardFocusWithin;
+        SyncNote();
+        if (hadFocus && window is not null)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (Keyboard.FocusedElement is not TextBox || ReferenceEquals(Keyboard.FocusedElement, NoteBox)) window.Focus();
+            });
+    }
+
+    #endregion
 
     #region Efecto de foto (✨)
 
@@ -992,6 +1233,7 @@ public partial class SectorView : UserControl
     /// </summary>
     public void Detach()
     {
+        if (_editingNote) EndNoteEdit();
         HookVideoCrop(null);
         Video.MediaPlayer = null;
         if (Video is IDisposable disposable) disposable.Dispose();
