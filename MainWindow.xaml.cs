@@ -1128,6 +1128,9 @@ public partial class MainWindow : Window
     {
         try
         {
+            // Los exploradores de ComfyUI (ventanas propias, con dueño) se van con la ventana: esconder
+            // al dueño NO esconde a las ventanas que posee, y quedarían flotando sobre un board cerrado.
+            foreach (var owned in OwnedWindows.Cast<Window>().ToList()) owned.Close();
             Hide();
             _modifiedRefresh.Stop();
             foreach (var tab in _tabs) tab.Board.Dispose();

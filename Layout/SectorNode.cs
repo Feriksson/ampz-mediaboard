@@ -462,6 +462,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         if (kind == MediaKind.Image)
         {
             LoadImage(path);
+            RequestComfy(path);
             return;
         }
 
@@ -488,6 +489,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         // La onda del track: solo audio por ahora. Corre aparte y llega cuando llega; el clip
         // suena desde ya con la timeline lisa.
         if (kind == MediaKind.Audio) RequestWaveform(path);
+        RequestComfy(path);
     }
 
     /// <summary>
@@ -742,6 +744,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         var loopEnabled = LoopEnabled;
         var pingPong = PingPong;
         var note = Note;
+        var comfy = Comfy;
         var (trackZoom, trackStart) = (TrackZoom, TrackViewStartMs);
         var (imageZoom, centerX, centerY) = (ImageZoom, ImageCenterX, ImageCenterY);
 
@@ -761,6 +764,9 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         LoopEnabled = loopEnabled;
         // ⚠ La nota es del usuario, como los markers: partir o cerrar OTRO sector no la borra.
         Note = note;
+        // La metadata es del MISMO archivo: se conserva para que la tira no parpadee (colapsar y volver
+        // a abrir achicaría el video dos veces) mientras la relectura —del caché— llega.
+        Comfy = comfy;
         // Ping-pong pedido pero todavía no activo (generando, o con error): se vuelve a pedir.
         PingPong = pingPong;
     }
@@ -784,6 +790,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         CancelRunOnce();
         CancelWaveform();
         Waveform = null;
+        CancelComfy();
+        Comfy = null;
 
         var player = Player;
 
@@ -1526,6 +1534,58 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             if (ct.IsCancellationRequested) return;
             // Sin onda no se rompe nada: timeline lisa y el porqué en ampz-crash.log + DiagLog.
             WaveformExtractor.LogFailure(path, ex);
+        }
+    }
+
+    #endregion
+
+    #region Metadata de ComfyUI (runtime)
+
+    private Media.Comfy.ComfyMetadata? _comfy;
+
+    /// <summary>
+    /// Los grafos de ComfyUI embebidos en el archivo ORIGINAL (null: no tiene, se está leyendo, es una
+    /// imagen/video común o el archivo falta). ⚠ De TIEMPO DE EJECUCIÓN: se relee de disco (con caché,
+    /// <see cref="Media.Comfy.ComfyMetadataCache"/>), no se persiste ni viaja en MediaSnapshot. Se asigna
+    /// siempre en el hilo de UI (el await vuelve al Dispatcher), como la onda. La leen el ⓘ de la cabecera
+    /// y la tira de campos fijados (SectorView).
+    /// </summary>
+    public Media.Comfy.ComfyMetadata? Comfy
+    {
+        get => _comfy;
+        private set => SetProperty(ref _comfy, value);
+    }
+
+    private CancellationTokenSource? _comfyCts;
+
+    private void RequestComfy(string path)
+    {
+        CancelComfy();
+        _comfyCts = new CancellationTokenSource();
+        _ = LoadComfyAsync(path, _comfyCts.Token);
+    }
+
+    private void CancelComfy()
+    {
+        if (_comfyCts is null) return;
+        _comfyCts.Cancel();
+        _comfyCts.Dispose();
+        _comfyCts = null;
+    }
+
+    private async Task LoadComfyAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            // El caché nunca tira (loguea [comfy] y devuelve null): acá solo se descarta una lectura
+            // que llegó tarde, cuando el sector ya tiene otro clip.
+            var metadata = await Media.Comfy.ComfyMetadataCache.ReadAsync(path, ct);
+            if (ct.IsCancellationRequested || MediaPath != path) return;
+            Comfy = metadata is { HasAny: true } ? metadata : null;
+        }
+        catch (OperationCanceledException)
+        {
+            // Otro clip, vaciado o cierre. No es un error.
         }
     }
 

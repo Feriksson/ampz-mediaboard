@@ -81,6 +81,16 @@
                         <Button x:Name="BrowseButton" Content="&#x2026;" FontSize="13" FontWeight="Bold"
                                 ToolTip="Elegir el archivo…  (o pegá el path con Ctrl+V sobre el sector)"
                                 Style="{DynamicResource IconButton}" />
+                        <!-- ══ Metadata de ComfyUI (ⓘ) ══
+                             Solo si el archivo TRAE grafos de ComfyUI (se detecta en segundo plano al
+                             cargar: SectorNode.Comfy). Abre el explorador en una VENTANA propia (no hay
+                             airspace con una ventana de primer nivel). Lo colapsa SectorView.SyncComfy.
+                             ⚠ U+24D8 VERIFICADO con GlyphTypeface en "Segoe UI Symbol". -->
+                        <Button x:Name="ComfyButton" Content="&#x24D8;" FontFamily="Segoe UI Symbol"
+                                Style="{DynamicResource IconButton}" Visibility="Collapsed"
+                                ToolTip="Metadata de ComfyUI: explorar el workflow y fijar campos"
+                                AutomationProperties.AutomationId="ComfyButton"
+                                AutomationProperties.Name="Metadata de ComfyUI" />
                         <!-- ══ Nota del sector (📝) ══
                              Abre la edición de la nota en la tira de abajo de la cabecera. Solo con
                              un clip (presente o ausente): un sector vacío no tiene a qué anotarle

@@ -116,6 +116,11 @@ public partial class SectorView : UserControl
 
         // Nota del sector: 📝 o click en la tira = editar. Ver la región "Nota del sector".
         NoteButton.Click += (_, _) => { if (_editingNote) CommitNoteEdit(); else BeginNoteEdit(); };
+        ComfyButton.Click += (_, _) =>
+        {
+            if (_node is { MediaPath: { } path, Comfy: { } comfy })
+                AmpzMediaBoard.Controls.Comfy.ComfyInspectorWindow.ShowFor(Window.GetWindow(this), path, comfy);
+        };
         InfoStrip.MouseLeftButtonDown += OnInfoStripMouseDown;
         NoteBox.KeyDown += OnNoteBoxKeyDown;
         NoteBox.LostKeyboardFocus += (_, _) => { if (_editingNote) CommitNoteEdit(); };
@@ -317,6 +322,7 @@ public partial class SectorView : UserControl
         SyncPhotoEffect();
         SyncZoomChips();
         SyncNote();
+        SyncComfy();
         // Vista nueva sobre un nodo con zoom (Rebuild al partir/cerrar otro sector): re-aplicarlo.
         QueueImageZoom();
     }
@@ -343,6 +349,9 @@ public partial class SectorView : UserControl
                 break;
             case nameof(SectorNode.Note):
                 SyncNote();
+                break;
+            case nameof(SectorNode.Comfy):
+                SyncComfy();
                 break;
             case nameof(SectorNode.ImageZoom):
             case nameof(SectorNode.ImageCenterX):
@@ -767,6 +776,16 @@ public partial class SectorView : UserControl
         MuteButton.ToolTip = silent ? SilentPingPongTip : MuteTip;
         VolumeSlider.ToolTip = silent ? SilentPingPongTip : VolumeTip;
     }
+
+    #region Metadata de ComfyUI (ⓘ)
+
+    /// <summary>El ⓘ aparece solo si el archivo trae grafos de ComfyUI. Cabecera pura, WPF.</summary>
+    private void SyncComfy()
+    {
+        ComfyButton.Visibility = _node?.Comfy is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    #endregion
 
     #region Nota del sector (📝)
 

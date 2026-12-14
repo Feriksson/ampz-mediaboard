@@ -429,6 +429,29 @@ sin código compartido. Sin el exportador "guardar workflow en ComfyUI".
   mediatagger + NaN + caché). `dotnet run --project tools/ComfyProbe -- <archivos>` además relee
   archivos reales (control a mano; nunca se copian al repo).
 
+### Metadata de ComfyUI — explorador (ⓘ en la cabecera) — `Controls/Comfy/`
+
+`SectorNode.Comfy` (runtime: no se persiste, no viaja en `MediaSnapshot`; `Unload` la suelta, `Remount`
+la conserva para que la tira no parpadee) se lee al cargar cada clip/imagen, fuera del hilo de UI y con
+caché. El ⓘ (U+24D8, verificado en "Segoe UI Symbol") aparece SOLO si el archivo trae grafos.
+- Abre `ComfyInspectorWindow`: ventana PROPIA no modal (⚠ es la forma de esquivar el airspace: nada sobre
+  el video), una por archivo (abrirla de nuevo la trae al frente), con dueño = la ventana principal
+  (`BeginFastClose` cierra las `OwnedWindows` antes de esconderse: esconder al dueño no las esconde).
+- Pestañas Workflow / Prompt (abre en Prompt si está), árbol perezoso (`JsonTreeNode`, portado de
+  mediatagger), búsqueda en claves y valores (`JsonTreeSearch`; Enter/F3 siguiente, Shift anterior,
+  Ctrl+F, Esc limpia y después cierra), detalle con valor entero + ruta, Copiar valor / Copiar JSON
+  (`SetDataObject(..., copy: true)`; portapapeles ocupado = mensaje, no excepción).
+- **Fijar campos**: checkbox en cada input LITERAL de un nodo del **Prompt** (raíz → nodo → `inputs` →
+  input). ⚠ Identidad = **(class_type, input)** (`ComfyFieldKey`, "KSampler › steps"), NUNCA una ruta
+  JSON ni el id/título del nodo: cambian de un workflow a otro. Los links `["id", slot]` no se fijan. El
+  **Workflow es solo lectura** (widgets posicionales, sin nombre); mapearlos por `inputs[].widget.name`
+  se descartó por poco confiable. Un archivo con solo Workflow lo dice en la pista de la pestaña.
+- La lista vive en `ComfyFieldPicks` (estática, del DOCUMENTO). ⚠ Su evento estático `Changed` solo lo
+  escuchan MainWindow y los exploradores ABIERTOS (`Detach` en `Closed`); tildar un campo tilda el mismo
+  en los otros nodos de esa clase y en los otros exploradores.
+- Regresión: `ComfyProbe` 8–9 (árbol, búsqueda, identidad, sincronía, Detach). La ventana NO tiene prueba
+  automática.
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -677,8 +700,9 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `PlayAll`, `Slideshow` |
 | `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor`, `PlaybackSpeed` |
-| `Media/Comfy/` | Lector de metadata de ComfyUI: `ComfyMetadataReader` (+ caché), lectores PNG/EXIF/MP4/Matroska, `ComfyJson` |
+| `Media/Comfy/` | Lector de metadata de ComfyUI: `ComfyMetadataReader` (+ caché), lectores PNG/EXIF/MP4/Matroska, `ComfyJson`, `ComfyFields` (campos fijados) |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom`, `ImageZoom` |
+| `Controls/Comfy/` | Explorador de ComfyUI: `ComfyInspectorWindow`, `ComfyInspectorViewModel`, `JsonTreeNode`, `JsonTreeSearch` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
 | `tools/` | Scripts y pruebas (abajo) |
@@ -686,7 +710,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
   ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector), `RestartProbe` (reinicio
-  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio), `ComfyProbe` (lector de ComfyUI sobre binarios sintéticos). `WarmupProbe` **mide**, no testea.
+  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio), `ComfyProbe` (lector de ComfyUI sobre binarios sintéticos, explorador y campos fijados, sin ventana). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.
