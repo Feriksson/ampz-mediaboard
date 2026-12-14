@@ -383,6 +383,39 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         DiagLog.Write($"audiostate {Title} req={EffectiveVolume(Volume, BoardMasterVolume)} vlc={Player.Volume} mute={IsMuted} vlcmute={Player.Mute}");
     }
 
+    private static double _globalRate = PlaybackSpeed.Normal;
+
+    /// <summary>
+    /// Velocidad de reproducción GLOBAL de la app (decisión del usuario: una sola para todos los
+    /// clips; las pestañas de fondo están suspendidas igual). Estática y SIN evento a propósito:
+    /// un evento estático retendría cada nodo para siempre. Quien la cambia (MainWindow) la escribe
+    /// acá y después llama <see cref="ApplyRate"/> en cada sector de cada pestaña y del panel; los
+    /// players NUEVOS la leen solos al arrancar.
+    /// ⚠ De tiempo de ejecución: NO se persiste, NO viaja en MediaSnapshot, NO es cambio sin guardar.
+    /// </summary>
+    public static double GlobalRate
+    {
+        get => _globalRate;
+        set => _globalRate = PlaybackSpeed.Clamp(value);
+    }
+
+    /// <summary>
+    /// Empuja la velocidad global al reproductor. Mismo patrón que <see cref="ApplyAudio"/>: un
+    /// MediaPlayer NUEVO arranca a 1×, y hay players nuevos por todos lados (Load/Remount,
+    /// SwitchPlayback del ping-pong). Por eso se aplica al crear el player, al arrancar
+    /// (StartPending, RestartFrom), en el tick donde abre el media y al descongelar: si VLC
+    /// ignorara alguno de esos momentos, el siguiente la vuelve a poner. El audio (♫) también la
+    /// toma: VLC estira el sonido sin cambiar el tono.
+    /// Medido (tools/RestartProbe caso 5, libvlc 3.0.23): fijada SOLO antes del Play, en el player
+    /// recién creado, VLC ya la respeta — los demás momentos son red, no la fuente.
+    /// </summary>
+    public void ApplyRate()
+    {
+        if (Player is null) return;
+        Player.SetRate((float)GlobalRate);
+        if (DiagLog.Enabled) DiagLog.Write($"rate {Title} req={GlobalRate} vlc={Player.Rate} state={Player.State}");
+    }
+
     /// <summary>
     /// Carga un archivo en el sector, reemplazando lo que hubiera.
     /// <paramref name="startAtMs"/> arranca el clip desde ese punto (lo usa el re-montaje al
@@ -416,6 +449,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
 
         Player = player;
         IsPlaying = false;
+        ApplyRate();
 
         // La duración todavía no se conoce (VLC recién está abriendo el archivo). Los markers
         // se inicializan a "clip entero" en el primer tick que ya tenga Length válido.
@@ -492,6 +526,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
 
         IsPlaying = true;
         ApplyAudio();
+        ApplyRate();
     }
 
     /// <summary>
@@ -859,6 +894,10 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         if (_resumeAfterThaw && Player is { } player) player.SetPause(false);
         _resumeAfterThaw = false;
 
+        // La velocidad pudo cambiar mientras la pestaña estaba de fondo (MainWindow la empuja a
+        // todas, pero cuesta nada re-asegurarla acá).
+        ApplyRate();
+
         _lastSeekTick = Environment.TickCount64;
         _seekCooldownMs = ReseekCooldownMs;
 
@@ -905,6 +944,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         _seekCooldownMs = RelaunchCooldownMs;
         IsPlaying = true;
         ApplyAudio();
+        ApplyRate();
     }
 
     /// <summary>
@@ -994,6 +1034,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             {
                 _ppLengthMs = length;
                 ApplyAudio();
+                ApplyRate();
             }
         }
         else if (length > 0 && Math.Abs(DurationMs - length) > 1)
@@ -1007,8 +1048,9 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             }
 
             // El media acaba de abrir de verdad: recién ahora VLC tiene salida de audio y
-            // acepta el volumen. Ver ApplyAudio.
+            // acepta el volumen. Ver ApplyAudio. La velocidad, por las dudas, también.
             ApplyAudio();
+            ApplyRate();
 
             // Y recién ahora se conoce la zona efectiva: un ping-pong pedido antes (al abrir un
             // board, al soltar el clip y apretar P enseguida) estaba esperando esto.
@@ -1039,8 +1081,11 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             // Entre saltos de VLC el playhead lo lleva el reloj. Solo mientras REPRODUCE: en
             // pausa el tiempo no corre, y estimar ahí haría que el playhead se fuera solo con el
             // video quieto. Ver MaxExtrapolationMs.
+            // ⚠ Escalado por la VELOCIDAD global: el reloj de pared no es tiempo del clip. Sin
+            // esto, a 0,5× el playhead estimado corre al doble de lo real y el loop corta antes de
+            // B (y a 2× se pasa). El techo sigue siendo de reloj. Ver PlaybackSpeed.ExtrapolatedMs.
             var elapsed = player.IsPlaying
-                ? Math.Min(Environment.TickCount64 - _lastRealTimeTick, MaxExtrapolationMs)
+                ? PlaybackSpeed.ExtrapolatedMs(Environment.TickCount64 - _lastRealTimeTick, MaxExtrapolationMs, GlobalRate)
                 : 0;
 
             var estimated = _lastRealTimeMs + elapsed;
@@ -1114,8 +1159,13 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         //  - clips MUY cortos (un gif de medio segundo) no tienen 150ms para regalar;
         //  - si el usuario puso A casi al final, recortar dejaría end <= start → "ya pasaste B"
         //    daría verdadero en cada tick y el clip quedaría en una ráfaga de seeks.
-        var tail = length - TailGuardMs;
-        if (length > 1000 && tail > start + LoopGuardMs) end = Math.Min(end, tail);
+        // ⚠ Los dos márgenes son "unos ticks de aire" medidos en tiempo del CLIP: a más de 1× un
+        // tick de 33 ms de reloj avanza más clip, así que se estiran con la velocidad (a 2×, el
+        // doble). Abajo de 1× se dejan como están: achicarlos solo quitaría margen.
+        var speed = Math.Max(1, GlobalRate);
+        var loopGuard = LoopGuardMs * speed;
+        var tail = length - TailGuardMs * speed;
+        if (length > 1000 && tail > start + loopGuard) end = Math.Min(end, tail);
 
         if (Environment.TickCount64 - _lastSeekTick < _seekCooldownMs) return;
 
@@ -1124,7 +1174,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
             // Llegó a B (o terminó): se PAUSA ahí, con el último cuadro a la vista, y se sale del
             // modo. Sin relanzar: es "una vez". El margen de cola (TailGuardMs) hace que con B =
             // final del clip se pause ANTES de Ended, que dejaría la superficie en negro.
-            if (!ended && _playMs < end - LoopGuardMs) return;
+            if (!ended && _playMs < end - loopGuard) return;
             _runOnce = RunOnceState.None;
             if (!ended) Player.SetPause(true);
             IsPlaying = false;
@@ -1137,8 +1187,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         //  2) el playhead llegó (o está por llegar) al marker B — el loop normal, a mitad de clip;
         //  3) el playhead quedó ANTES del marker A — pasa al arrastrar A hacia adelante mientras
         //     reproduce. Sin este caso el video seguiría corriendo fuera de la zona marcada.
-        var pastEnd = _playMs >= end - LoopGuardMs;
-        var beforeStart = _playMs < start - LoopGuardMs;
+        var pastEnd = _playMs >= end - loopGuard;
+        var beforeStart = _playMs < start - loopGuard;
         if (!ended && !pastEnd && !beforeStart) return;
 
         if (ended)
@@ -1703,6 +1753,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
 
         Player = player;
         IsPlaying = false;
+        ApplyRate();
     }
 
     #endregion

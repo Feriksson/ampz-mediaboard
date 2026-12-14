@@ -219,6 +219,38 @@ Cada video de la pestaña activa + panel corre A→B UNA vez, todos juntos, y qu
   en A cuando la vista lo dispare, sin sincronía (bugs 1 y 6).
 - Regresión: `BoardProbe` 23 (puro). La sincronía real con VLC NO tiene prueba automática.
 
+### Espacio = pausar / reanudar TODO — `Board/PlayAll.cs`
+
+Decisión del usuario: Espacio actúa sobre todo lo visible (pestaña activa + panel), con o sin sector
+seleccionado; el ▶ de cada sector sigue siendo por sector. Si ALGUNO suena → pausa todos; si no →
+reanuda todos. Alcance y elegibles = los de "correr todo una vez" (`RunOnce.Scope`/`Targets`).
+- ⚠ **No es `TogglePlay`** (ése cancela la corrida): `SectorNode.PauseForAll`/`ResumeForAll`. En plena
+  corrida, pausar y reanudar la deja en curso y sigue parando en B. **Preparando** (antes de
+  `GoRunOnce`): Espacio no toca VLC, frena la LARGADA (`_runOnceHeld`): queda en curso pero quieta en
+  A, y el Espacio siguiente la larga. Un sector preparando cuenta como "suena" (`IsPlayingForAll`).
+- Reanudar = `SetPause(false)` + `Reanchor` sobre todos en la misma vuelta; Ended/Stopped por
+  `RestartFrom` (en corrida, desde su largada). ⚠ Un clip **pendiente** no se toca (bugs 1 y 6): lo
+  arranca la vista sola, y es el único que puede arrancar después de un "pausar todo".
+- Regresión: `BoardProbe` 31 (regla + corrida no cancelada, sin VLC). La sincronía real NO tiene prueba automática.
+
+### Velocidad global (barra `- 1× +`, teclas `-` / `+` / `1`) — `Media/PlaybackSpeed.cs`
+
+UNA velocidad para toda la app (decisión del usuario), pasos fijos 0,25 / 0,5 / 0,75 / 1 / 1,25 / 1,5 /
+2×. ⚠ **Runtime**: no se persiste, no viaja en `MediaSnapshot`, no es "•". Valor en
+`SectorNode.GlobalRate` (estático, SIN evento: un evento estático retendría los nodos);
+`MainWindow.SetSpeed` lo escribe y llama `ApplyRate()` en cada sector de TODAS las pestañas + panel.
+- `MediaPlayer.SetRate`. ⚠ Un player nuevo arranca a 1×: `ApplyRate` va al crear el player (Load →
+  Remount, `SwitchPlayback`), en `StartPending`, `RestartFrom`, el tick donde abre el media y `Thaw`,
+  como `ApplyAudio`. Medido (libvlc 3.0.23): fijada antes del `Play` ya prende. Audio también (time-stretch).
+- ⚠ **La extrapolación del `Tick` se escala por la velocidad** (`PlaybackSpeed.ExtrapolatedMs`; el techo
+  `MaxExtrapolationMs` es de RELOJ, antes de escalar). Sin eso, a 0,5× el playhead estimado corre al
+  doble y retrocede en cada lectura de VLC: el loop corta antes de B. `LoopGuardMs`/`TailGuardMs` se
+  estiran con la velocidad > 1× (son "ticks de aire" en tiempo de clip). Cooldowns y `RunOnceSettleMs`
+  siguen en reloj (a propósito).
+- `[` / `]` descartados: en teclado latinoamericano/español van con AltGr. `-`/`+` sin modificadores.
+- Regresión: `BoardProbe` 32 (pasos, etiqueta, extrapolación, runtime) y `tools/RestartProbe` caso 5
+  (VLC real: rate=0,5 tras crear el player, avance ×0,5, el playhead estimado no retrocede).
+
 ### Slideshow (▶ en la barra o `Ctrl+P`) — `Board/Slideshow.cs` + región "Slideshow" de `MainWindow`
 
 Recorre las pestañas en orden cada N s, dando la vuelta, con cuenta regresiva ("7s", "2:05") al lado.
@@ -550,13 +582,15 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 | Tecla | Acción |
 |---|---|
-| `Espacio` | Play/pausa del sector seleccionado |
+| `Espacio` | Pausar / reanudar TODOS los clips (pestaña activa + panel; no corta "correr una vez") |
 | `A` / `B` | Marker de inicio / fin en el playhead |
 | `L` | Prender/apagar loop |
 | `F` | Expandir / restaurar el sector seleccionado (también ⤢); `Esc` restaura |
 | Rueda sobre el track | Zoom del track alrededor del cursor; Shift+rueda: correr la ventana |
 | Rueda sobre la imagen | Zoom de la foto/video alrededor del cursor; arrastrar: mover (solo con zoom) |
 | `0` | Zoom del sector seleccionado a 1× (también click en el chip "N×") |
+| `-` / `+` | Velocidad global más lenta / más rápida (0,25×–2×; también la barra) |
+| `1` | Velocidad global a 1× (también click en el valor de la barra) |
 | `P` | Loop ida y vuelta (también ⇄) |
 | `Ctrl+T` / `Ctrl+W` | Agregar / quitar pestaña (sin preguntar). También `+`, ×, click del medio |
 | doble click en pestaña | Renombrar (Enter / click afuera confirma, Esc cancela) |
@@ -599,8 +633,8 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | Carpeta | Contenido |
 |---|---|
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
-| `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `Slideshow` |
-| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor` |
+| `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `PlayAll`, `Slideshow` |
+| `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor`, `PlaybackSpeed` |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom`, `ImageZoom` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
@@ -608,8 +642,8 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen), `RestartProbe` (reinicio
-  del loop, toca VLC), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global), `RestartProbe` (reinicio
+  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.

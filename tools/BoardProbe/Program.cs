@@ -50,6 +50,7 @@ internal static class Program
         ZoomDelTrackVentanaAlrededorDelCursor();
         ZoomDeLaImagenRecorteYTransform();
         EspacioPausaTodoSinCortarLaCorrida();
+        VelocidadGlobalPasosYExtrapolacion();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1343,6 +1344,53 @@ internal static class Program
         s.TogglePlay();
         Check("el play/pausa del sector SI cancela la corrida", !s.IsRunningOnce);
         Check("y sin corrida, IsPlayingForAll es el IsPlaying de siempre", s.IsPlayingForAll == s.IsPlaying);
+    }
+
+    private static void VelocidadGlobalPasosYExtrapolacion()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 32. VELOCIDAD GLOBAL: PASOS, ETIQUETA, EXTRAPOLACION ESCALADA, RUNTIME ===");
+
+        var es = System.Globalization.CultureInfo.GetCultureInfo("es-AR");
+        Check("pasos 0,25x .. 2x", PlaybackSpeed.Steps.SequenceEqual([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]));
+        Check("mas lento desde 1x = 0,75x", PlaybackSpeed.Slower(1) == 0.75);
+        Check("mas rapido desde 1x = 1,25x", PlaybackSpeed.Faster(1) == 1.25);
+        Check("en el piso se queda", PlaybackSpeed.Slower(0.25) == 0.25);
+        Check("en el techo se queda", PlaybackSpeed.Faster(2) == 2);
+        Check("fuera de rango se acota", PlaybackSpeed.Clamp(10) == 2 && PlaybackSpeed.Clamp(0) == 0.25);
+        Check("un valor suelto va al paso mas cercano", PlaybackSpeed.Clamp(0.6) == 0.5 && PlaybackSpeed.Faster(0.6) == 0.75);
+        Check("basura (NaN) vuelve a 1x", PlaybackSpeed.Clamp(double.NaN) == 1);
+        Check($"etiquetas (dio {PlaybackSpeed.Label(0.5, es)} / {PlaybackSpeed.Label(1.25, es)} / {PlaybackSpeed.Label(1, es)})",
+            PlaybackSpeed.Label(0.5, es) == "0,5\u00d7" && PlaybackSpeed.Label(1.25, es) == "1,25\u00d7" && PlaybackSpeed.Label(1, es) == "1\u00d7");
+
+        // La extrapolacion del Tick: el reloj de pared NO es tiempo del clip.
+        Check("a 1x, 100 ms de reloj = 100 ms de clip", PlaybackSpeed.ExtrapolatedMs(100, 600, 1) == 100);
+        Check("a 0,5x, 100 ms de reloj = 50 ms de clip (si no, el loop corta antes de B)", PlaybackSpeed.ExtrapolatedMs(100, 600, 0.5) == 50);
+        Check("a 2x, 100 ms de reloj = 200 ms de clip", PlaybackSpeed.ExtrapolatedMs(100, 600, 2) == 200);
+        Check("el techo es de RELOJ (VLC colgado), aplicado antes de escalar", PlaybackSpeed.ExtrapolatedMs(5000, 600, 0.5) == 300);
+        Check("un reloj negativo no inventa retroceso", PlaybackSpeed.ExtrapolatedMs(-50, 600, 1) == 0);
+
+        // Runtime: ni se guarda, ni es "\u2022", ni viaja en el snapshot.
+        var antes = SectorNode.GlobalRate;
+        try
+        {
+            var s = SectorCon(@"D:\clips\vel.mp4", 0, 1000, 100, false);
+            LayoutNode raiz = s;
+            var archivo = Path.Combine(Path.GetTempPath(), "probe-velocidad.mboard");
+            BoardStore.SaveTo(archivo, [new TabData("Board 1", raiz)], 0);
+            SectorNode.GlobalRate = 0.5;
+            Check("el valor global se guarda acotado", SectorNode.GlobalRate == 0.5);
+            SectorNode.GlobalRate = 7;
+            Check("y fuera de rango se acota", SectorNode.GlobalRate == 2);
+            Check("cambiar la velocidad NO es un cambio sin guardar", BoardStore.MatchesFile(archivo, [new TabData("Board 1", raiz)]));
+            Check("el .mboard no la escribe", !File.ReadAllText(archivo).Contains("Rate") && !File.ReadAllText(archivo).Contains("Speed"));
+            s.ApplyRate();   // sin player (ausente): no explota
+            Check("ApplyRate sin reproductor no hace nada", s.Player is null);
+        }
+        finally
+        {
+            SectorNode.GlobalRate = antes;
+        }
     }
 
     /// <summary>Fraccion del board que ocupa una hoja: el producto de los ratios hasta la raiz.</summary>

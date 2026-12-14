@@ -50,6 +50,10 @@ internal static class Program
         // Caso 4: abrir un board NO carga cada clip dos veces. Ver SectorNode.Remount.
         RemountNoRecargaLoPendiente(clip);
 
+        // Caso 5: la velocidad global se aplica a un player recién creado y el playhead estimado
+        // la respeta. Ver SectorNode.ApplyRate y PlaybackSpeed.ExtrapolatedMs.
+        VelocidadGlobalSeAplicaYElPlayheadLaRespeta(clip);
+
         Console.WriteLine();
         if (_fallas == 0) Console.WriteLine("=== TODO OK ===");
         else Console.WriteLine($"=== {_fallas} FALLA(S) ===");
@@ -267,6 +271,64 @@ internal static class Program
             Fallo("Remount NO re-montó un clip que ya reproducía: quedaría dibujando en un HWND muerto (bug #4)");
         else
             Console.WriteLine("  arrancado: MediaPlayer nuevo, se re-montó como corresponde");
+    }
+
+    /// <summary>
+    /// Velocidad global (0,5×): (1) VLC la toma aunque se fije ANTES del Play (player recién creado,
+    /// que es lo que pasa en cada Load/Remount/SwitchPlayback); (2) el clip avanza a la mitad del
+    /// reloj; (3) el playhead ESTIMADO no se adelanta al real. Lo (3) es lo que rompía el loop: con
+    /// la extrapolación sin escalar, a 0,5× el playhead corre al doble entre lectura y lectura de
+    /// VLC y retrocede de golpe en cada una — cerca de B eso dispara el corte antes de tiempo.
+    /// </summary>
+    private static void VelocidadGlobalSeAplicaYElPlayheadLaRespeta(string clip)
+    {
+        Console.WriteLine("=== Velocidad global 0,5x: VLC la toma y el playhead estimado no se adelanta ===");
+
+        var antes = SectorNode.GlobalRate;
+        SectorNode.GlobalRate = 0.5;
+        try
+        {
+            using var nodo = new SectorNode();
+            nodo.Load(clip);
+            nodo.LoopEnabled = false;   // sin cortes: se mide el avance limpio
+            nodo.StartPending();
+            Bombear(nodo, hasta: () => nodo.DurationMs > 0 && nodo.Player?.State == VLCState.Playing, limiteMs: 5000);
+            Bombear(nodo, hasta: () => false, limiteMs: 500);   // que se asiente la salida
+
+            var rate = nodo.Player?.Rate ?? 0;
+            Console.WriteLine($"  VLC dice rate={rate:0.###}");
+            if (Math.Abs(rate - 0.5) < 0.01) Console.WriteLine("  [OK ] la velocidad fijada antes del Play quedó puesta");
+            else Fallo($"VLC reporta rate={rate}: la velocidad no prendió en el player nuevo");
+
+            var relojInicio = Environment.TickCount64;
+            var mediaInicio = nodo.Player!.Time;
+            var anterior = nodo.PositionMs;
+            double peorRetroceso = 0;
+            Bombear(nodo, hasta: () =>
+            {
+                var pos = nodo.PositionMs;
+                peorRetroceso = Math.Max(peorRetroceso, anterior - pos);
+                anterior = pos;
+                return false;
+            }, limiteMs: 3000);
+            var reloj = Environment.TickCount64 - relojInicio;
+            var media = nodo.Player!.Time - mediaInicio;
+            var proporcion = (double)media / reloj;
+            Console.WriteLine($"  en {reloj} ms de reloj el clip avanzó {media} ms (x{proporcion:0.00}); peor retroceso del playhead {peorRetroceso:0} ms");
+
+            if (proporcion is > 0.35 and < 0.65) Console.WriteLine("  [OK ] el clip avanza a la mitad del reloj");
+            else Fallo($"el clip avanzó x{proporcion:0.00} del reloj: la velocidad no se aplica");
+
+            // Con la extrapolación escalada, el estimado y el real casi coinciden: los retrocesos son
+            // el ruido del salteo de VLC (decenas de ms). Sin escalar, el estimado se adelanta cientos.
+            if (peorRetroceso < 150) Console.WriteLine("  [OK ] el playhead estimado no se adelanta al real");
+            else Fallo($"el playhead retrocedió {peorRetroceso:0} ms: la extrapolación no respeta la velocidad (el loop cortaría antes de B)");
+        }
+        finally
+        {
+            SectorNode.GlobalRate = antes;
+        }
+        Console.WriteLine();
     }
 
     private static long Bombear(SectorNode nodo, Func<bool> hasta, int limiteMs)
