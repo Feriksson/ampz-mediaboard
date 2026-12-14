@@ -6,6 +6,7 @@ using AmpzMediaBoard.Board;
 using AmpzMediaBoard.Controls;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
+using AmpzMediaBoard.Media.Comfy;
 using AmpzMediaBoard.Persistence;
 
 // Pruebas de MODELO. Deliberadamente NO tocan VLC: los sectores se marcan como "archivo
@@ -52,6 +53,7 @@ internal static class Program
         EspacioPausaTodoSinCortarLaCorrida();
         VelocidadGlobalPasosYExtrapolacion();
         NotaDelSectorSeGuardaYViaja();
+        CamposDeComfyEnElDocumento();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1047,6 +1049,57 @@ internal static class Program
 
         fijado.Unload();
         Check("vaciar el sector suelta la nota (es de ese clip)", fijado.Note is null);
+
+        File.Delete(archivo);
+        File.Delete(viejo);
+    }
+
+    private static void CamposDeComfyEnElDocumento()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 34. CAMPOS DE COMFYUI FIJADOS: DEL DOCUMENTO, SOLO SI HAY, CAMBIARLOS ES UN CAMBIO ===");
+
+        var tabs = new List<TabData> { new("Board 1", SectorCon(@"D:\clips\s.mp4", 0, 1000, 100, false)) };
+        var sin = BoardStore.Serialize(tabs);
+        Check("sin campos NO se escribe nada", !sin.Contains("ComfyFields"));
+        Check("una lista vacia serializa igual que la ausencia", BoardStore.Serialize(tabs, null, null, Slideshow.DefaultSeconds, []) == sin);
+
+        ComfyFieldKey[] campos = [new("KSampler", "sampler_name"), new("KSampler", "steps")];
+        var con = BoardStore.Serialize(tabs, null, null, Slideshow.DefaultSeconds, campos);
+        Check("con campos se escriben en la raiz, en orden",
+            con.Contains("\"ComfyFields\"") && con.IndexOf("sampler_name") < con.IndexOf("\"steps\"") && con.IndexOf("ComfyFields") < con.IndexOf("\"Tabs\""));
+
+        var archivo = Path.Combine(Path.GetTempPath(), "probe-comfy.mboard");
+        Check("se pudo guardar", BoardStore.SaveTo(archivo, tabs, 0, null, Slideshow.DefaultSeconds, campos) is null);
+        var leido = BoardStore.LoadFrom(archivo);
+        Check("vuelven los mismos campos, en orden", leido?.ComfyFields?.SequenceEqual(campos) == true);
+        Check("releido sin tocar NO es un cambio",
+            leido is not null && BoardStore.MatchesFile(archivo, leido.Tabs, leido.Dock, leido.SlideshowSeconds, leido.ComfyFields));
+        Check("fijar otro campo SI es un cambio",
+            leido is not null && !BoardStore.MatchesFile(archivo, leido.Tabs, leido.Dock, leido.SlideshowSeconds, [.. campos, new("KSampler", "cfg")]));
+        Check("reordenarlos SI es un cambio (el orden es el de la tira)",
+            leido is not null && !BoardStore.MatchesFile(archivo, leido.Tabs, leido.Dock, leido.SlideshowSeconds, [campos[1], campos[0]]));
+        Check("soltarlos todos SI es un cambio",
+            leido is not null && !BoardStore.MatchesFile(archivo, leido.Tabs, leido.Dock, leido.SlideshowSeconds, []));
+
+        // Un v2 anterior a la feature y uno con "[]", entradas vacias o repetidas a mano: normalizan igual.
+        var viejo = Path.Combine(Path.GetTempPath(), "probe-comfy-viejo.mboard");
+        foreach (var campo in new[]
+                 {
+                     "",
+                     ",\"ComfyFields\":[]",
+                     ",\"ComfyFields\":[{\"Node\":\"\",\"Input\":\"x\"},null]",
+                 })
+        {
+            File.WriteAllText(viejo, "{\"Version\":2" + campo + ",\"Tabs\":[{\"Name\":\"Uno\",\"Root\":{\"Type\":\"sector\"}}]}");
+            var l = BoardStore.LoadFrom(viejo);
+            Check($"sin campos validos ({(campo.Length == 0 ? "sin el campo" : campo.TrimStart(','))}): lista vacia y NO es un cambio",
+                l is not null && l.ComfyFields?.Count == 0 && BoardStore.MatchesFile(viejo, l.Tabs, l.Dock, l.SlideshowSeconds, l.ComfyFields));
+        }
+        File.WriteAllText(viejo, "{\"Version\":2,\"ComfyFields\":[{\"Node\":\"KSampler\",\"Input\":\"steps\"},{\"Node\":\" KSampler \",\"Input\":\"steps\"}],\"Tabs\":[{\"Name\":\"Uno\",\"Root\":{\"Type\":\"sector\"}}]}");
+        var rep = BoardStore.LoadFrom(viejo);
+        Check("repetidos (con espacios) se leen una vez y NO es un cambio",
+            rep?.ComfyFields?.Count == 1 && BoardStore.MatchesFile(viejo, rep.Tabs, rep.Dock, rep.SlideshowSeconds, rep.ComfyFields));
 
         File.Delete(archivo);
         File.Delete(viejo);

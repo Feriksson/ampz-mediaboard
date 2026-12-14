@@ -452,6 +452,28 @@ caché. El ⓘ (U+24D8, verificado en "Segoe UI Symbol") aparece SOLO si el arch
 - Regresión: `ComfyProbe` 8–9 (árbol, búsqueda, identidad, sincronía, Detach). La ventana NO tiene prueba
   automática.
 
+### Campos de ComfyUI fijados sobre cada media — `ComfyFields` + `SectorView.SyncComfyFields`
+
+Lo tildado en el explorador se ve en TODA media (pestañas + panel) que lo tenga, en la tira de
+información (la misma fila de la nota, debajo de ella): `label: valor` compactos en un `WrapPanel`.
+- ⚠ Nunca sobre el video (airspace): misma fila propia que la nota; sin nota ni campos, colapsada.
+- Lista del DOCUMENTO (`ComfyFieldPicks`, como `SlideshowSeconds`): `"ComfyFields": [{"Node","Input"}]`
+  en la raíz SOLO si no está vacía, normalizada (`ComfyFields.Normalize`: sin vacíos ni repetidos, en
+  orden) al escribir y al leer; pasa por `SerializeDocument`/`MatchesFile`/`SaveTo` → fijar, soltar o
+  reordenar es cambio sin guardar. "Nuevo" la vacía, "Abrir" la toma del archivo.
+- Al cambiar la lista, MainWindow rearma TODAS las tiras recorriendo el árbol visual
+  (`SectorView.RefreshComfyFields`) — ⚠ las vistas no se cuelgan del evento estático (las retendría).
+- `ComfyFields.Resolve(prompt, lista)`: por cada campo, los nodos con ese class_type que tienen ese input,
+  ordenados por id numérico; varios → `steps: 20 / 8`. Etiqueta = input, o `Nodo › input` si dos campos
+  comparten nombre de input. Un campo que la media no tiene no se muestra. Strings en una línea, números
+  y bools tal cual; recorte a 260 px con "…" y tooltip con todo.
+- Links: ⚠ link = `["id" (STRING), slot entero]` (un `[4, 1]` numérico es literal). Se sigue hasta 2
+  saltos (best effort): en el nodo apuntado, el input literal del MISMO nombre; si no, su ÚNICO literal;
+  si no tiene literales y un solo link, se sigue. Si es ambiguo: `→ nodo N` (no se inventa cuál).
+- Se parsea el Prompt en el hilo de UI SOLO al cambiar la lista o el clip (decenas de KB), nunca en el tick.
+- Regresión: `ComfyProbe` 10 (resolución, links, etiquetas, lista), `BoardProbe` 34 (persistencia y "•").
+  La tira NO tiene prueba automática.
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -608,14 +630,14 @@ pregunta (un aviso innecesario se aprende a ignorar).
 ### Formato `.mboard` v2 (`BoardStore`, con DTOs propios)
 
 ```
-{ "Version": 2, "ActiveTab": 0, "SlideshowSeconds": 25, "Tabs": [ { "Name": "Board 1", "MasterVolume": 40, "Root": {…} } ], "Dock": {…} }
+{ "Version": 2, "ActiveTab": 0, "SlideshowSeconds": 25, "ComfyFields": [ { "Node": "KSampler", "Input": "steps" } ], "Tabs": [ { "Name": "Board 1", "MasterVolume": 40, "Root": {…} } ], "Dock": {…} }
 ```
 
 - Se escribe siempre v2. El formato viejo (árbol en la raíz, master en el nodo raíz) se lee como UNA
   pestaña con el nombre del archivo.
 - ⚠ El formato se detecta mirando el JSON (`Tabs`/`Version` en la raíz), no con try/catch: un v2 roto
   leído como viejo cargaría vacío y pisaría el bueno. v2 sin pestañas = corrupto.
-- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Note` con texto, `Dock`, `SlideshowSeconds` ≠ 10) se escriben solo si difieren del
+- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Note` con texto, `Dock`, `SlideshowSeconds` ≠ 10, `ComfyFields` no vacía) se escriben solo si difieren del
   default, para que archivos viejos comparen igual.
 
 ### ⚠ Archivo ausente: la referencia NO se descarta
@@ -709,7 +731,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector), `RestartProbe` (reinicio
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector, campos de ComfyUI fijados), `RestartProbe` (reinicio
   del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio), `ComfyProbe` (lector de ComfyUI sobre binarios sintéticos, explorador y campos fijados, sin ventana). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir

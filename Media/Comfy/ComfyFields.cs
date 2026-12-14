@@ -33,11 +33,13 @@ public static class ComfyFields
 
     /// <summary>
     /// ¿Es un LINK del grafo API? ComfyUI los escribe como <c>["id_del_nodo", slot]</c>: un array de dos,
-    /// con el id (string, o número en archivos viejos) y el slot entero. Todo lo demás es un literal.
+    /// con el id como STRING y el slot entero. ⚠ Un id numérico NO cuenta: <c>[4, 1]</c> es tan probable
+    /// que sea un literal (un par de enteros de un nodo custom) como un link, y el API de ComfyUI siempre
+    /// serializa los ids como string. Todo lo demás es un literal.
     /// </summary>
     public static bool IsLink(JsonElement value) =>
         value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 2 &&
-        value[0].ValueKind is JsonValueKind.String or JsonValueKind.Number &&
+        value[0].ValueKind == JsonValueKind.String &&
         value[1].ValueKind == JsonValueKind.Number && value[1].TryGetInt32(out _);
 
     /// <summary>Un input se puede fijar si es un literal (un link no tiene valor propio en ese nodo).</summary>
@@ -104,7 +106,7 @@ public static class ComfyFields
     /// </summary>
     private static string FollowLink(JsonElement root, JsonElement link, string inputName, int hops)
     {
-        var id = link[0].ValueKind == JsonValueKind.String ? link[0].GetString() ?? string.Empty : link[0].GetRawText();
+        var id = link[0].GetString() ?? string.Empty;
         var pointer = $"→ nodo {id}";
         if (hops <= 0 || !root.TryGetProperty(id, out var target) || target.ValueKind != JsonValueKind.Object ||
             !target.TryGetProperty("inputs", out var inputs) || inputs.ValueKind != JsonValueKind.Object)

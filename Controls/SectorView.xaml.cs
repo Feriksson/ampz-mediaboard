@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using AmpzMediaBoard.Board;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
+using AmpzMediaBoard.Media.Comfy;
 using LibVLCSharp.Shared;
 using MediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
@@ -121,7 +122,7 @@ public partial class SectorView : UserControl
             if (_node is { MediaPath: { } path, Comfy: { } comfy })
                 AmpzMediaBoard.Controls.Comfy.ComfyInspectorWindow.ShowFor(Window.GetWindow(this), path, comfy);
         };
-        InfoStrip.MouseLeftButtonDown += OnInfoStripMouseDown;
+        NoteRow.MouseLeftButtonDown += OnInfoStripMouseDown;
         NoteBox.KeyDown += OnNoteBoxKeyDown;
         NoteBox.LostKeyboardFocus += (_, _) => { if (_editingNote) CommitNoteEdit(); };
 
@@ -323,6 +324,7 @@ public partial class SectorView : UserControl
         SyncZoomChips();
         SyncNote();
         SyncComfy();
+        SyncComfyFields();
         // Vista nueva sobre un nodo con zoom (Rebuild al partir/cerrar otro sector): re-aplicarlo.
         QueueImageZoom();
     }
@@ -352,6 +354,7 @@ public partial class SectorView : UserControl
                 break;
             case nameof(SectorNode.Comfy):
                 SyncComfy();
+                SyncComfyFields();
                 break;
             case nameof(SectorNode.ImageZoom):
             case nameof(SectorNode.ImageCenterX):
@@ -429,6 +432,7 @@ public partial class SectorView : UserControl
         // Vaciar el sector (⏏) en plena edición la corta: ya no hay clip al que anotarle nada.
         if (_editingNote && !movable) EndNoteEdit();
         SyncNote();
+        SyncComfyFields();
         EmptyHint.Visibility = kind == MediaKind.None && missing is null
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -785,6 +789,67 @@ public partial class SectorView : UserControl
         ComfyButton.Visibility = _node?.Comfy is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>Lo más ancho que ocupa UN campo en la tira antes de recortarse con "…" (un prompt entero no entra).</summary>
+    private const double ComfyFieldMaxWidth = 260;
+
+    /// <summary>Cuántos campos se mostraron la última vez: la tira se colapsa si no hay nota ni campos.</summary>
+    private int _comfyFieldCount;
+
+    /// <summary>
+    /// Rearma los "label: valor" de los campos FIJADOS (lista del documento, <see cref="ComfyFieldPicks"/>)
+    /// que el grafo Prompt de ESTA media tiene. Los que no tiene no se muestran; sin metadata, nada. Se
+    /// parsea el Prompt en el hilo de UI: son decenas de KB y solo corre al cambiar la lista o el clip
+    /// (nunca en el tick).
+    /// </summary>
+    private void SyncComfyFields()
+    {
+        var fields = _node is { Comfy.Prompt: { } prompt }
+            ? ComfyFields.Resolve(prompt, ComfyFieldPicks.Current)
+            : [];
+
+        ComfyFieldsPanel.Children.Clear();
+        foreach (var field in fields)
+        {
+            var text = new TextBlock
+            {
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 12, 0),
+                MaxWidth = ComfyFieldMaxWidth,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = $"{field.Key}\n{string.Join("\n", field.Values)}",
+            };
+            text.Inlines.Add(new System.Windows.Documents.Run(field.Label + ": ") { Foreground = (Brush)FindResource("DimTextBrush") });
+            text.Inlines.Add(new System.Windows.Documents.Run(string.Join(" / ", field.Values)) { Foreground = (Brush)FindResource("TextBrush") });
+            ComfyFieldsPanel.Children.Add(text);
+        }
+
+        _comfyFieldCount = fields.Count;
+        ComfyFieldsPanel.Visibility = fields.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncNote();   // decide si la tira entera se ve
+    }
+
+    /// <summary>
+    /// Cambió la lista de campos fijados: rearma la tira de CADA sector bajo <paramref name="root"/>
+    /// (pestañas —también las de fondo, que siguen en el árbol visual colapsadas— y panel). Recorre el
+    /// árbol visual en vez de colgar cada vista de un evento estático, que las retendría vivas después de
+    /// cada Rebuild (mismo motivo que <see cref="ReplayPhotoEffects"/>).
+    /// </summary>
+    public static void RefreshComfyFields(DependencyObject root)
+    {
+        var stack = new Stack<DependencyObject>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (current is SectorView view)
+            {
+                view.SyncComfyFields();
+                continue;
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++) stack.Push(VisualTreeHelper.GetChild(current, i));
+        }
+    }
+
     #endregion
 
     #region Nota del sector (📝)
@@ -814,8 +879,11 @@ public partial class SectorView : UserControl
         NoteText.ToolTip = note;
         NoteText.Visibility = _editingNote ? Visibility.Collapsed : Visibility.Visible;
         NoteBox.Visibility = _editingNote ? Visibility.Visible : Visibility.Collapsed;
+        NoteRow.Visibility = _editingNote || note is not null ? Visibility.Visible : Visibility.Collapsed;
 
-        InfoStrip.Visibility = movable && (_editingNote || note is not null) ? Visibility.Visible : Visibility.Collapsed;
+        InfoStrip.Visibility = movable && (_editingNote || note is not null || _comfyFieldCount > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     /// <summary>Click en la tira (sobre la nota a la vista) = editarla, el mismo gesto que el 📝.</summary>

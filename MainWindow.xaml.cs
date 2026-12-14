@@ -84,7 +84,7 @@ public partial class MainWindow : Window
     /// armara su propia lista, alcanzaría con que una se olvide de un campo para que la "•" mienta.
     /// </summary>
     private string SerializeDocument() =>
-        BoardStore.Serialize(CurrentTabs(), CurrentDock(), null, _slideshowSeconds);
+        BoardStore.Serialize(CurrentTabs(), CurrentDock(), null, _slideshowSeconds, Media.Comfy.ComfyFieldPicks.Current);
 
     /// <param name="startupFile">
     /// El archivo a abrir al arrancar: viene del doble click en Explorer (el shell nos pasa el
@@ -156,6 +156,15 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => CommitPendingRename();
 
         Closing += OnClosing;
+
+        // Campos de ComfyUI fijados (lista del DOCUMENTO, la cambia el explorador): rearmar la tira de
+        // cada sector y la "•". ⚠ MainWindow vive lo que el proceso: es el único suscriptor permanente
+        // del evento estático (ver ComfyFieldPicks). Las vistas NO se cuelgan: se recorren.
+        Media.Comfy.ComfyFieldPicks.Changed += (_, _) =>
+        {
+            Controls.SectorView.RefreshComfyFields(this);
+            RefreshModified();
+        };
     }
 
     /// <summary>
@@ -203,6 +212,8 @@ public partial class MainWindow : Window
 
         // El intervalo es del documento: "Nuevo" vuelve al de por defecto.
         SetSlideshowSeconds(Slideshow.DefaultSeconds);
+        // Los campos de ComfyUI fijados también: un documento nuevo no tiene ninguno.
+        Media.Comfy.ComfyFieldPicks.Set([]);
 
         _filePath = null;
         _savedSnapshot = SerializeDocument();
@@ -246,7 +257,7 @@ public partial class MainWindow : Window
     private bool HasUnsavedWork() =>
         _filePath is null
             ? SerializeDocument() != _savedSnapshot
-            : !BoardStore.MatchesFile(_filePath, CurrentTabs(), CurrentDock(), _slideshowSeconds);
+            : !BoardStore.MatchesFile(_filePath, CurrentTabs(), CurrentDock(), _slideshowSeconds, Media.Comfy.ComfyFieldPicks.Current);
 
     /// <summary>
     /// Pregunta UNA vez, por el archivo entero, antes de perder trabajo. Devuelve false si el
@@ -1193,6 +1204,7 @@ public partial class MainWindow : Window
         // ANTES de MarkSaved: si el archivo no se pudiera releer, la foto sale de serializar la
         // memoria, y tiene que incluir el intervalo que trajo el archivo.
         SetSlideshowSeconds(document.SlideshowSeconds);
+        Media.Comfy.ComfyFieldPicks.Set(document.ComfyFields);
         MarkSaved(full);
     }
 
@@ -1224,7 +1236,8 @@ public partial class MainWindow : Window
 
     private bool Write(string path)
     {
-        var error = BoardStore.SaveTo(path, CurrentTabs(), _tabs.IndexOf(_active!), CurrentDock(), _slideshowSeconds);
+        var error = BoardStore.SaveTo(path, CurrentTabs(), _tabs.IndexOf(_active!), CurrentDock(), _slideshowSeconds,
+            Media.Comfy.ComfyFieldPicks.Current);
         if (error is not null)
         {
             // Un "guardar" que falla en silencio es la peor mentira que le podés decir al usuario:

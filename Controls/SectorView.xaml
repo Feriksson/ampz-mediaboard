@@ -218,15 +218,18 @@
                 </Grid>
             </Border>
 
-            <!-- ══ Tira de información (nota del sector) ══
+            <!-- ══ Tira de información (nota del sector + campos de ComfyUI fijados) ══
                  ⚠ Una FILA PROPIA entre la cabecera y el video, nunca encima del video: el
                  VideoView es un HWND y taparía cualquier cosa de WPF puesta sobre él (airspace). Al
-                 aparecer, el video se achica lo que ocupa la tira. Sin nota y sin editar se colapsa
-                 entera (cero píxeles): un board sin notas se ve igual que antes. Ver SyncNote. -->
+                 aparecer, el video se achica lo que ocupa la tira. Sin nota, sin editar y sin campos
+                 se colapsa entera (cero píxeles): un board sin nada de eso se ve igual que antes.
+                 Ver SyncNote / SyncComfyFields. -->
             <Border x:Name="InfoStrip" Grid.Row="1" Background="{DynamicResource HeaderBrush}"
                     BorderBrush="{DynamicResource HintBorderBrush}" BorderThickness="0,1,0,0"
                     Padding="6,2" Visibility="Collapsed">
-                <Grid>
+                <StackPanel>
+                <!-- Fondo transparente = hit-testeable en todo el ancho: el click edita la nota. -->
+                <Grid x:Name="NoteRow" Background="Transparent">
                     <!-- La nota a la vista: una línea, recortada con "…" y entera en el tooltip.
                          Click = editar (mismo gesto que el 📝). -->
                     <TextBlock x:Name="NoteText" FontSize="11" Cursor="IBeam"
@@ -244,6 +247,13 @@
                              AutomationProperties.AutomationId="NoteBox"
                              AutomationProperties.Name="Nota del sector" />
                 </Grid>
+                <!-- Los campos de ComfyUI fijados que ESTA media tiene: "label: valor" compactos que
+                     se acomodan en renglones. Los arma SectorView.SyncComfyFields (en código: cambian
+                     con la lista del documento, no con el nodo). Texto largo recortado con "…" y
+                     entero en el tooltip. -->
+                <WrapPanel x:Name="ComfyFieldsPanel" Visibility="Collapsed"
+                           AutomationProperties.AutomationId="ComfyFieldsPanel" />
+                </StackPanel>
             </Border>
 
             <!-- ══ Área de media ══

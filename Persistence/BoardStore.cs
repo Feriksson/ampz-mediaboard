@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using AmpzMediaBoard.Layout;
 using AmpzMediaBoard.Media;
+using AmpzMediaBoard.Media.Comfy;
 
 namespace AmpzMediaBoard.Persistence;
 
@@ -23,9 +24,11 @@ public sealed record DockData(double Width, IReadOnlyList<SectorNode> Sectors);
 /// <remarks>
 /// <paramref name="SlideshowSeconds"/>: intervalo del slideshow, UNO para todo el documento (ver
 /// <see cref="AmpzMediaBoard.Board.Slideshow"/>). Se guarda; que esté corriendo, no.
+/// <paramref name="ComfyFields"/>: los campos de ComfyUI fijados (ver <see cref="ComfyFieldPicks"/>), UNA
+/// lista para todo el documento. Vacía si el archivo no tiene.
 /// </remarks>
 public sealed record DocumentData(IReadOnlyList<TabData> Tabs, int ActiveTab, DockData? Dock = null,
-    int SlideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds);
+    int SlideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds, IReadOnlyList<ComfyFieldKey>? ComfyFields = null);
 
 /// <summary>
 /// El archivo tal como estaba al abrirlo o guardarlo, NORMALIZADO (ver <see cref="BoardStore.ReadSnapshot"/>):
@@ -39,7 +42,7 @@ public sealed record FileSnapshot(string Document, IReadOnlyList<string> Tabs);
 /// una con su árbol de layout + qué archivo hay en cada sector + los markers de loop.
 ///
 /// Formato v2 (lo único que se escribe):
-/// <code>{ "Version": 2, "ActiveTab": i, "SlideshowSeconds"?, "Tabs": [ { "Name", "MasterVolume"?, "Root": {árbol} } ], "Dock"?: { "Width", "Sectors": [ {sector} ] } }</code>
+/// <code>{ "Version": 2, "ActiveTab": i, "SlideshowSeconds"?, "ComfyFields"?: [ { "Node", "Input" } ], "Tabs": [ { "Name", "MasterVolume"?, "Root": {árbol} } ], "Dock"?: { "Width", "Sectors": [ {sector} ] } }</code>
 /// "Dock" es del ARCHIVO y no de una pestaña (el panel fijado vive fuera de las pestañas), y se
 /// escribe SOLO si el panel tiene algo: un v2 anterior al panel y uno con el panel vacío
 /// describen el mismo documento, y tienen que normalizar igual.
@@ -91,11 +94,36 @@ public static class BoardStore
         /// </summary>
         public int? SlideshowSeconds { get; set; }
 
+        /// <summary>
+        /// Campos de ComfyUI fijados, en orden: <c>[{ "Node": "KSampler", "Input": "steps" }]</c>. ⚠ null (=
+        /// ausente) cuando no hay ninguno, y normalizado con <see cref="Media.Comfy.ComfyFields.Normalize"/> al
+        /// escribir y al leer: un archivo anterior a la feature y uno sin campos describen el mismo documento.
+        /// </summary>
+        public List<ComfyFieldDto>? ComfyFields { get; set; }
+
         public List<TabDto> Tabs { get; set; } = [];
 
         /// <summary>El panel fijado. null (= ausente) cuando está vacío: ver <see cref="ToDockDto"/>.</summary>
         public DockDto? Dock { get; set; }
     }
+
+    private sealed class ComfyFieldDto
+    {
+        /// <summary>class_type del nodo del grafo Prompt (no su id ni su título: cambian por workflow).</summary>
+        public string? Node { get; set; }
+
+        public string? Input { get; set; }
+    }
+
+    /// <summary>La lista como se escribe: normalizada, y null (= ausente) si queda vacía.</summary>
+    private static List<ComfyFieldDto>? ComfyFieldsOrNull(IEnumerable<ComfyFieldKey>? keys)
+    {
+        var normalized = Media.Comfy.ComfyFields.Normalize(keys);
+        return normalized.Count == 0 ? null : normalized.Select(k => new ComfyFieldDto { Node = k.Node, Input = k.Input }).ToList();
+    }
+
+    private static IEnumerable<ComfyFieldKey> FromDtos(IEnumerable<ComfyFieldDto?>? dtos) =>
+        (dtos ?? []).Where(d => d is not null).Select(d => new ComfyFieldKey(d!.Node ?? string.Empty, d.Input ?? string.Empty));
 
     private sealed class DockDto
     {
@@ -205,8 +233,8 @@ public static class BoardStore
     /// que se escape una para que el aviso mienta. Comparar el resultado no puede equivocarse.
     /// </summary>
     public static string Serialize(IReadOnlyList<TabData> tabs, DockData? dock = null, int? activeTab = null,
-        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds) =>
-        JsonSerializer.Serialize(ToFileDto(tabs, dock, activeTab, slideshowSeconds), Options);
+        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds, IReadOnlyList<ComfyFieldKey>? comfyFields = null) =>
+        JsonSerializer.Serialize(ToFileDto(tabs, dock, activeTab, slideshowSeconds, comfyFields), Options);
 
     /// <summary>Una pestaña sola, en la forma de comparar. Pinta la "•" de esa pestaña.</summary>
     public static string SerializeTab(TabData tab) => JsonSerializer.Serialize(ToTabDto(tab), Options);
@@ -217,9 +245,9 @@ public static class BoardStore
     /// vamos a trabarle el cierre al usuario por un problema de disco.
     /// </summary>
     public static bool MatchesFile(string path, IReadOnlyList<TabData> tabs, DockData? dock = null,
-        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds) =>
+        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds, IReadOnlyList<ComfyFieldKey>? comfyFields = null) =>
         ReadSnapshot(path) is not { } saved ||
-        string.Equals(Serialize(tabs, dock, null, slideshowSeconds), saved.Document, StringComparison.Ordinal);
+        string.Equals(Serialize(tabs, dock, null, slideshowSeconds, comfyFields), saved.Document, StringComparison.Ordinal);
 
     /// <summary>
     /// El contenido del archivo NORMALIZADO, en la forma de comparar, o null si no se pudo leer.
@@ -255,11 +283,11 @@ public static class BoardStore
     /// error si falló, o null si salió bien.
     /// </summary>
     public static string? SaveTo(string path, IReadOnlyList<TabData> tabs, int activeTab, DockData? dock = null,
-        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds)
+        int slideshowSeconds = AmpzMediaBoard.Board.Slideshow.DefaultSeconds, IReadOnlyList<ComfyFieldKey>? comfyFields = null)
     {
         try
         {
-            File.WriteAllText(path, Serialize(tabs, dock, activeTab, slideshowSeconds));
+            File.WriteAllText(path, Serialize(tabs, dock, activeTab, slideshowSeconds, comfyFields));
             return null;
         }
         catch (Exception ex)
@@ -292,7 +320,8 @@ public static class BoardStore
                 ? new DockData(d.Width, d.Sectors.Select(s => (SectorNode)FromDto(s)).ToList())
                 : null;
             return new DocumentData(tabs, Math.Clamp(file.ActiveTab ?? 0, 0, tabs.Count - 1), dock,
-                file.SlideshowSeconds ?? AmpzMediaBoard.Board.Slideshow.DefaultSeconds);
+                file.SlideshowSeconds ?? AmpzMediaBoard.Board.Slideshow.DefaultSeconds,
+                Media.Comfy.ComfyFields.Normalize(FromDtos(file.ComfyFields)));
         }
         catch
         {
@@ -363,6 +392,8 @@ public static class BoardStore
         // La MISMA regla que al escribir: un 10 explícito (o un 1 tipeado a mano, que se acota)
         // normaliza igual que lo que escribiría la app.
         file.SlideshowSeconds = AmpzMediaBoard.Board.Slideshow.SecondsOrNull(file.SlideshowSeconds);
+        // La MISMA regla que al escribir: "[]" a mano, entradas vacías o repetidas normalizan igual.
+        file.ComfyFields = ComfyFieldsOrNull(FromDtos(file.ComfyFields));
 
         file.Version = FormatVersion;
         return file;
@@ -388,11 +419,13 @@ public static class BoardStore
 
     #endregion
 
-    private static FileDto ToFileDto(IReadOnlyList<TabData> tabs, DockData? dock, int? activeTab, int slideshowSeconds) => new()
+    private static FileDto ToFileDto(IReadOnlyList<TabData> tabs, DockData? dock, int? activeTab, int slideshowSeconds,
+        IReadOnlyList<ComfyFieldKey>? comfyFields) => new()
     {
         Version = FormatVersion,
         ActiveTab = activeTab,
         SlideshowSeconds = AmpzMediaBoard.Board.Slideshow.SecondsOrNull(slideshowSeconds),
+        ComfyFields = ComfyFieldsOrNull(comfyFields),
         Tabs = tabs.Select(ToTabDto).ToList(),
         Dock = ToDockDto(dock),
     };
