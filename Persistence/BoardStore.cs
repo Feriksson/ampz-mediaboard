@@ -156,6 +156,13 @@ public static class BoardStore
         public string? PhotoEffect { get; set; }
 
         /// <summary>
+        /// Nota libre del sector (ver SectorNode.Note). ⚠ Escrita SOLO si hay texto, normalizada
+        /// con <see cref="SectorNode.NormalizeNote"/> al escribir y al leer: un archivo anterior a
+        /// la feature y un sector sin nota describen lo mismo y tienen que normalizar igual.
+        /// </summary>
+        public string? Note { get; set; }
+
+        /// <summary>
         /// SOLO en archivos del formato VIEJO: ahí el volumen general vivía en el nodo raíz,
         /// porque el archivo era un único board. Al leerlos se muda a la pestaña
         /// (<see cref="TabDto.MasterVolume"/>) y acá queda en null: el v2 nunca lo escribe.
@@ -371,6 +378,10 @@ public static class BoardStore
         if (node.PingPong != true) node.PingPong = null;
         // Desconocido o "None" escrito a mano = ausente; y el nombre queda en su forma canónica.
         node.PhotoEffect = PhotoEffects.ToFile(PhotoEffects.FromFile(node.PhotoEffect));
+        // La nota es de un CLIP: un split o un sector sin path no la cargan (FromDto la ignora),
+        // así que normalizar tiene que tirarla igual — si no, el archivo diría "hay nota" y la
+        // memoria "no hay", y se leería modificado sin que nadie lo tocara.
+        node.Note = node.Type != "split" && node.Path is { Length: > 0 } ? SectorNode.NormalizeNote(node.Note) : null;
         NormalizeSectors(node.First);
         NormalizeSectors(node.Second);
     }
@@ -426,6 +437,8 @@ public static class BoardStore
             Muted = sector.IsMuted,
             PingPong = sector.PingPong ? true : null,
             PhotoEffect = PhotoEffects.ToFile(sector.PhotoEffect),
+            // Solo un sector CON clip (presente o ausente) lleva nota: la misma regla que NormalizeSectors.
+            Note = (sector.MediaPath ?? sector.MissingPath) is { Length: > 0 } ? SectorNode.NormalizeNote(sector.Note) : null,
         },
         _ => new NodeDto(),
     };
@@ -467,6 +480,7 @@ public static class BoardStore
             // motivo que los markers: si se perdiera acá, el primer guardado lo borraría.
             sector.PingPong = dto.PingPong == true;
             sector.PhotoEffect = PhotoEffects.FromFile(dto.PhotoEffect);
+            sector.Note = SectorNode.NormalizeNote(dto.Note);
             return sector;
         }
 
@@ -479,6 +493,7 @@ public static class BoardStore
         sector.LoopEndMs = dto.LoopEnd;
         // También después de Load(), que lo resetea.
         sector.PhotoEffect = PhotoEffects.FromFile(dto.PhotoEffect);
+        sector.Note = SectorNode.NormalizeNote(dto.Note);
 
         // DESPUÉS de los markers: prenderlo pide la generación con esa zona. El clip arranca con
         // el ORIGINAL y se pasa al generado cuando ffmpeg termina (ver SectorNode.RequestPingPong

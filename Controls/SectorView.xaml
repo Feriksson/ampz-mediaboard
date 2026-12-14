@@ -23,6 +23,7 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -34,26 +35,33 @@
                  sobre el video falla, esta barra sigue funcionando. -->
             <Border x:Name="Header" Grid.Row="0" Background="{DynamicResource HeaderBrush}"
                     CornerRadius="4,4,0,0" Padding="6,3">
+                <!-- Dos columnas (título | botones) y no un margen fijo a la derecha: el margen había
+                     que recalcularlo a mano con cada botón nuevo, y con una columna "*" el título se
+                     recorta solo (DockPanel → TextTrimming) contra lo que de verdad ocupan los
+                     botones visibles. -->
                 <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <!-- La cabecera es tambien el ASA DE ARRASTRE para mover el media a otro
                          sector. Se eligio la cabecera y no el area de video porque esa area es
                          un HWND hosteado: arrastrar desde ahi es poco confiable. Ademas evita
                          que un click cualquiera sobre el video se interprete como arrastre. -->
-                    <!-- El margen deja lugar a los NUEVE botones de la derecha (22px cada uno). -->
-                    <StackPanel Orientation="Horizontal" Margin="0,0,208,0">
+                    <DockPanel Grid.Column="0" LastChildFill="True" Margin="0,0,6,0">
                         <!-- Asa visible. Sin una pista de que la cabecera se arrastra, la
                              funcionalidad existe pero nadie la encuentra: una feature invisible
                              es una feature que no está. Solo aparece con media cargado, porque
                              un sector vacío no tiene nada que mover. -->
-                        <TextBlock x:Name="DragGrip" Text="&#x22EE;&#x22EE;" FontSize="12" Margin="0,0,5,0"
+                        <TextBlock x:Name="DragGrip" DockPanel.Dock="Left" Text="&#x22EE;&#x22EE;" FontSize="12" Margin="0,0,5,0"
                                    VerticalAlignment="Center" Visibility="Collapsed"
                                    Foreground="{DynamicResource HintBrush}"
                                    ToolTip="Arrastrá de acá para mover el media a otro sector" />
                         <TextBlock Text="{Binding Title}" Foreground="{DynamicResource TextBrush}"
                                    FontSize="11" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    </DockPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- Zoom de la imagen ("2×"): solo con zoom, click = volver a 1×. En la
                              CABECERA y no sobre el video: el VideoView es un HWND y taparía cualquier
                              elemento de WPF que se le ponga encima (airspace). Ver SyncZoomChips. -->
@@ -73,6 +81,31 @@
                         <Button x:Name="BrowseButton" Content="&#x2026;" FontSize="13" FontWeight="Bold"
                                 ToolTip="Elegir el archivo…  (o pegá el path con Ctrl+V sobre el sector)"
                                 Style="{DynamicResource IconButton}" />
+                        <!-- ══ Nota del sector (📝) ══
+                             Abre la edición de la nota en la tira de abajo de la cabecera. Solo con
+                             un clip (presente o ausente): un sector vacío no tiene a qué anotarle
+                             nada. Con nota, la tira ya se ve y un click sobre ella también edita;
+                             el botón queda "apretado" (SectorView.SyncNote) como pista de que hay.
+                             ⚠ U+1F4DD VERIFICADO con GlyphTypeface en "Segoe UI Symbol". -->
+                        <Button x:Name="NoteButton" Content="&#x1F4DD;" FontFamily="Segoe UI Symbol"
+                                Width="20" Height="18" Margin="2,0,0,0" FontSize="10" Cursor="Hand"
+                                Background="Transparent" Foreground="{DynamicResource DimTextBrush}"
+                                Visibility="Collapsed" ToolTip="Agregar una nota al sector"
+                                AutomationProperties.AutomationId="NoteButton"
+                                AutomationProperties.Name="Nota del sector">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="3">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bg" Property="Background" Value="#3A3A48" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
                         <Button x:Name="SplitVerticalButton" Content="&#x2502;" ToolTip="Partir en dos columnas"
                                 Style="{DynamicResource IconButton}" />
                         <Button x:Name="SplitHorizontalButton" Content="&#x2500;" ToolTip="Partir en dos filas"
@@ -175,10 +208,38 @@
                 </Grid>
             </Border>
 
+            <!-- ══ Tira de información (nota del sector) ══
+                 ⚠ Una FILA PROPIA entre la cabecera y el video, nunca encima del video: el
+                 VideoView es un HWND y taparía cualquier cosa de WPF puesta sobre él (airspace). Al
+                 aparecer, el video se achica lo que ocupa la tira. Sin nota y sin editar se colapsa
+                 entera (cero píxeles): un board sin notas se ve igual que antes. Ver SyncNote. -->
+            <Border x:Name="InfoStrip" Grid.Row="1" Background="{DynamicResource HeaderBrush}"
+                    BorderBrush="{DynamicResource HintBorderBrush}" BorderThickness="0,1,0,0"
+                    Padding="6,2" Visibility="Collapsed">
+                <Grid>
+                    <!-- La nota a la vista: una línea, recortada con "…" y entera en el tooltip.
+                         Click = editar (mismo gesto que el 📝). -->
+                    <TextBlock x:Name="NoteText" FontSize="11" Cursor="IBeam"
+                               Foreground="{DynamicResource AccentBrush}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               AutomationProperties.AutomationId="NoteText" />
+                    <!-- La edición: Enter / click afuera confirma, Esc descarta (como renombrar una
+                         pestaña). Mientras tiene el foco, los atajos de la ventana se saltean
+                         (MainWindow.OnPreviewKeyDown mira Keyboard.FocusedElement is TextBox). -->
+                    <TextBox x:Name="NoteBox" FontSize="11" Visibility="Collapsed" Padding="2,0"
+                             Background="#14141A" Foreground="{DynamicResource TextBrush}"
+                             CaretBrush="{DynamicResource TextBrush}"
+                             BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                             AcceptsReturn="False" AcceptsTab="False" MaxLength="500"
+                             AutomationProperties.AutomationId="NoteBox"
+                             AutomationProperties.Name="Nota del sector" />
+                </Grid>
+            </Border>
+
             <!-- ══ Área de media ══
                  Recibe la rueda (zoom de la imagen) y el arrastre (paneo con zoom): ver
                  SectorView "Zoom de la imagen". Background no nulo = hit-testeable aun vacía. -->
-            <Grid x:Name="MediaArea" Grid.Row="1" Background="Black">
+            <Grid x:Name="MediaArea" Grid.Row="2" Background="Black">
                 <vlc:VideoView x:Name="Video" Visibility="Collapsed" />
 
                 <!-- ⚠ El marco RECORTA: el Ken Burns y el punch-in agrandan la imagen (RenderTransform),
@@ -312,7 +373,7 @@
 
             <!-- ══ Transporte + zona de loop ══
                  Solo aparece con video o audio cargado: una imagen no tiene nada que reproducir. -->
-            <Grid x:Name="Transport" Grid.Row="2" Margin="6,4,6,6">
+            <Grid x:Name="Transport" Grid.Row="3" Margin="6,4,6,6">
                 <Grid.Style>
                     <Style TargetType="Grid">
                         <Setter Property="Visibility" Value="Collapsed" />

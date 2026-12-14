@@ -51,6 +51,7 @@ internal static class Program
         ZoomDeLaImagenRecorteYTransform();
         EspacioPausaTodoSinCortarLaCorrida();
         VelocidadGlobalPasosYExtrapolacion();
+        NotaDelSectorSeGuardaYViaja();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -972,6 +973,80 @@ internal static class Program
             BoardStore.MatchesFile(viejo, explicito.Tabs, explicito.Dock, explicito.SlideshowSeconds));
         File.WriteAllText(viejo, """{"Version":2,"SlideshowSeconds":1,"Tabs":[{"Name":"Uno","Root":{"Type":"sector","Volume":80}}]}""");
         Check("un 1 escrito a mano carga acotado a 2", BoardStore.LoadFrom(viejo)?.SlideshowSeconds == Slideshow.MinSeconds);
+
+        File.Delete(archivo);
+        File.Delete(viejo);
+    }
+
+    private static void NotaDelSectorSeGuardaYViaja()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 33. NOTA DEL SECTOR: NORMALIZADA, SE GUARDA SOLO SI HAY TEXTO, VIAJA CON EL CLIP ===");
+
+        Check("vacio o solo espacios = sin nota", SectorNode.NormalizeNote("   ") is null && SectorNode.NormalizeNote(null) is null);
+        Check("bordes recortados", SectorNode.NormalizeNote("  rs256 + gppfan ") == "rs256 + gppfan");
+        Check("saltos pegados pasan a una linea", SectorNode.NormalizeNote("a\r\nb\n\tc") == "a b c");
+
+        var con = SectorCon(@"D:\clips\a.mp4", 0, 1000, 100, false);
+        con.SetNote("  rs256 + gppfan ");
+        Check("SetNote normaliza", con.Note == "rs256 + gppfan");
+        var sin = SectorCon(@"D:\clips\b.mp4", 0, 1000, 100, false);
+        var vacio = new SectorNode();
+        vacio.SetNote("nada");
+        Check("un sector vacio no acepta nota", vacio.Note is null);
+
+        LayoutNode raiz = new SplitNode(SplitOrientation.Horizontal, con, sin);
+        var texto = BoardStore.Serialize([new TabData("Board 1", raiz)]);
+        // (el "+" sale escapado por el encoder de System.Text.Json: se mira el comienzo)
+        Check("la nota se escribe", texto.Contains("\"Note\": \"rs256 "));
+        Check("sin nota NO se escribe (archivos viejos comparan igual)", texto.Split("\"Note\"").Length == 2);
+
+        var archivo = Path.Combine(Path.GetTempPath(), "probe-nota.mboard");
+        BoardStore.SaveTo(archivo, [new TabData("Board 1", raiz)], 0);
+        var leido = BoardStore.LoadFrom(archivo);
+        if (leido?.Tabs[0].Root is SplitNode { First: SectorNode a, Second: SectorNode b })
+        {
+            Check("vuelve con la nota (aunque el clip este AUSENTE)", a.Note == "rs256 + gppfan" && a.IsMissing);
+            Check("el otro vuelve sin nota", b.Note is null);
+            Check("releido sin tocar NO es un cambio", BoardStore.MatchesFile(archivo, leido.Tabs));
+            b.SetNote("euler");
+            Check("editar una nota SI es un cambio", !BoardStore.MatchesFile(archivo, leido.Tabs));
+            b.SetNote("   ");
+            Check("borrarla vuelve a no ser un cambio", BoardStore.MatchesFile(archivo, leido.Tabs));
+        }
+        else Check("la estructura leida es un split con dos sectores", false);
+
+        // Un v2 anterior a la feature, uno con nota vacia o con espacios a mano, y uno con nota en
+        // un sector SIN path: ninguno se lee modificado.
+        var viejo = Path.Combine(Path.GetTempPath(), "probe-nota-viejo.mboard");
+        foreach (var root in new[]
+                 {
+                     """{"Type":"sector","Path":"D:\\clips\\v.mp4"}""",
+                     """{"Type":"sector","Path":"D:\\clips\\v.mp4","Note":""}""",
+                     """{"Type":"sector","Path":"D:\\clips\\v.mp4","Note":"  x  "}""",
+                     """{"Type":"sector","Note":"huerfana"}""",
+                 })
+        {
+            File.WriteAllText(viejo, """{"Version":2,"Tabs":[{"Name":"B","Root":""" + root + "}]}");
+            var l = BoardStore.LoadFrom(viejo);
+            Check($"{root} NO se lee modificado", l is not null && BoardStore.MatchesFile(viejo, l.Tabs));
+        }
+
+        // Intercambiar, fijar y desfijar viajan por MediaSnapshot: la nota va con su clip.
+        var vm = new BoardViewModel();
+        vm.ReplaceRoot(raiz);
+        vm.SwapMedia(con, sin);
+        Check("intercambiar: el destino recibe la nota", sin.Note == "rs256 + gppfan" && sin.MissingPath == @"D:\clips\a.mp4");
+        Check("intercambiar: el origen recibe el sin nota", con.Note is null);
+        var dock = new PinnedDock();
+        var fijado = dock.Pin(vm, sin)!;
+        Check("fijar: la nota viaja al panel", fijado.Note == "rs256 + gppfan");
+        var desfijado = dock.Unpin(fijado, vm);   // desfijar vuelve a la pestana activa
+        Check("desfijar: la nota vuelve con el clip", desfijado?.Note == "rs256 + gppfan");
+        fijado = desfijado ?? fijado;
+
+        fijado.Unload();
+        Check("vaciar el sector suelta la nota (es de ese clip)", fijado.Note is null);
 
         File.Delete(archivo);
         File.Delete(viejo);

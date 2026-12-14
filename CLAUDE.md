@@ -297,6 +297,27 @@ intervalo si corre el slideshow, si no 10 s) / Punch-in (108→100% + fundido, 6
 - Regresión: `BoardProbe` 25 (persistencia, snapshot, ciclo) y 26 (regla del fondo, escala). La animación
   y el fondo NO tienen prueba automática (humo a mano con capturas de la ventana).
 
+### Nota por sector (📝 en la cabecera) — `SectorNode.Note` + `SectorView` región "Nota del sector"
+
+Texto libre ("rs256 + gppfan") para comparar resultados lado a lado. Se ve en la **tira de
+información**: una fila PROPIA del sector entre la cabecera y el video (`InfoStrip`, `Grid.Row=1`).
+- ⚠ **Nunca sobre el video** (airspace): la tira achica el video lo que ocupa. Sin nota y sin editar
+  se COLAPSA entera (cero píxeles): un board sin notas se ve igual que antes. El 📝 (U+1F4DD,
+  verificado en "Segoe UI Symbol") aparece solo con clip (presente o ausente) y queda "apretado" con nota.
+- Editar: 📝 o click en la tira. Enter / click afuera / irse a otra ventana confirma, Esc descarta
+  (mismo patrón que renombrar pestañas: el `LostKeyboardFocus` solo NO alcanza, se cuelga del
+  `PreviewMouseDown`/`Deactivated` de la ventana mientras edita). Al cerrar devuelve el foco a la
+  ventana SOLO si seguía en la caja. Mientras la caja tiene foco, los atajos se saltean
+  (`Keyboard.FocusedElement is TextBox` en `OnPreviewKeyDown`; verificado tipeando "a - 1 b+").
+- Dato del CLIP, como el efecto de foto: viaja en `MediaSnapshot`, `Unload` la borra,
+  `Relink`/`Remount`/`Restore` la conservan (⚠ `Remount` pasa por `Load` → `Unload`: la guarda antes).
+  Siempre normalizada (`SectorNode.NormalizeNote`: una línea, sin bordes, vacío = null), la MISMA
+  función al editar, escribir y normalizar lo leído. Persistida `"Note"` solo con texto y solo en
+  sectores con path; editarla es cambio sin guardar. Sector vacío: sin nota (`SetNote` la ignora).
+- La cabecera pasó de margen fijo a dos columnas (título `*` | botones `Auto`): agregar un botón ya
+  no obliga a recalcular un margen a mano.
+- Regresión: `BoardProbe` 33. La tira y la edición NO tienen prueba automática (humo a mano por UIA).
+
 ### Archivos de audio (`MediaKind.Audio`) — ♫ + nombre
 
 mp3, wav, flac, ogg/oga, opus, m4a (ALAC incluido), aac, wma, aiff/aif, ac3, mka, ape, wv (MIDI no: VLC
@@ -485,7 +506,7 @@ guardar. **La pestaña activa se persiste (`ActiveTab`) pero NO es cambio sin gu
 ### Mover media entre sectores = INTERCAMBIAR (`BoardViewModel.SwapMedia`)
 
 Soltar sobre ocupado reacomoda, no destruye. Viaja `SectorNode.MediaSnapshot` (path, posición,
-markers, volumen, mute, ping-pong, efecto de foto), **nunca el `MediaPlayer`** (atado a su HWND). ⚠ Tomar las DOS fotos
+markers, volumen, mute, ping-pong, efecto de foto, nota), **nunca el `MediaPlayer`** (atado a su HWND). ⚠ Tomar las DOS fotos
 antes de restaurar ninguna. Asa = cabecera (con umbral de arrastre, botones excluidos). ⚠ El origen
 viaja en un campo estático (`SectorView._dragSource`), no en el `DataObject` (COM); se limpia en `finally`.
 
@@ -550,7 +571,7 @@ pregunta (un aviso innecesario se aprende a ignorar).
   pestaña con el nombre del archivo.
 - ⚠ El formato se detecta mirando el JSON (`Tabs`/`Version` en la raíz), no con try/catch: un v2 roto
   leído como viejo cargaría vacío y pisaría el bueno. v2 sin pestañas = corrupto.
-- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Dock`, `SlideshowSeconds` ≠ 10) se escriben solo si difieren del
+- Campos opcionales (`MasterVolume` ≠ 100, `PingPong: true`, `PhotoEffect` ≠ None, `Note` con texto, `Dock`, `SlideshowSeconds` ≠ 10) se escriben solo si difieren del
   default, para que archivos viejos comparen igual.
 
 ### ⚠ Archivo ausente: la referencia NO se descarta
@@ -642,7 +663,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
-  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global), `RestartProbe` (reinicio
+  ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector), `RestartProbe` (reinicio
   del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir

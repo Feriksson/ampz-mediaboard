@@ -245,6 +245,33 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// </summary>
     [ObservableProperty] private PhotoEffect _photoEffect;
 
+    /// <summary>
+    /// Nota libre del sector ("rs256 + gppfan"): para qué es ESTE clip, a simple vista, al
+    /// comparar resultados lado a lado. Dato del clip, como el efecto de foto: viaja en
+    /// <see cref="MediaSnapshot"/> (intercambiar, fijar/desfijar), <see cref="Unload"/> la borra
+    /// (un clip nuevo no hereda la nota del anterior) y Relink/Remount/Restore la conservan.
+    /// Siempre NORMALIZADA (<see cref="NormalizeNote"/>): null o texto sin espacios de borde, una
+    /// línea. Se persiste solo si hay texto; editarla es un cambio sin guardar (lo ve la
+    /// comparación contra el archivo, no un flag). La tira donde se ve y edita es de SectorView.
+    /// </summary>
+    [ObservableProperty] private string? _note;
+
+    /// <summary>
+    /// La nota tal como se guarda y se compara: una línea (los saltos pegados pasan a espacio),
+    /// sin espacios de borde, y null si no queda nada. ⚠ La MISMA función al editar, al escribir
+    /// el .mboard y al normalizar lo leído: si divergieran, un "Note": " x " tocado a mano se
+    /// leería siempre como modificado.
+    /// </summary>
+    public static string? NormalizeNote(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var oneLine = string.Join(' ', text.Split(['\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+        return oneLine.Length == 0 ? null : oneLine;
+    }
+
+    /// <summary>Pone la nota normalizada. Lo usa la tira de la vista al confirmar la edición.</summary>
+    public void SetNote(string? text) => Note = HasMedia || IsMissing ? NormalizeNote(text) : null;
+
     #region Zoom con la rueda (runtime)
 
     // ⚠ Los dos zooms son de TIEMPO DE EJECUCIÓN, como la expansión: NO se persisten, NO viajan en
@@ -548,7 +575,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         int Volume,
         bool IsMuted,
         bool PingPong,
-        PhotoEffect PhotoEffect = PhotoEffect.None);
+        PhotoEffect PhotoEffect = PhotoEffect.None,
+        string? Note = null);
 
     /// <summary>
     /// ⚠ PositionMs es SIEMPRE tiempo ORIGINAL (también en ping-pong): el destino recarga el
@@ -556,7 +584,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     /// caché) y se pasa al generado solo — ver <see cref="Restore"/>.
     /// </summary>
     public MediaSnapshot TakeSnapshot() => new(
-        MediaPath, MissingPath, PositionMs, LoopStartMs, LoopEndMs, LoopEnabled, Volume, IsMuted, PingPong, PhotoEffect);
+        MediaPath, MissingPath, PositionMs, LoopStartMs, LoopEndMs, LoopEnabled, Volume, IsMuted, PingPong, PhotoEffect, Note);
 
     /// <summary>Aplica una foto tomada con <see cref="TakeSnapshot"/>. Vacía el sector si la foto está vacía.</summary>
     public void Restore(MediaSnapshot snapshot)
@@ -586,6 +614,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         LoopEnabled = snapshot.LoopEnabled;
         // Después del Load (que lo resetea vía Unload): el efecto viaja con su foto.
         PhotoEffect = snapshot.PhotoEffect;
+        // La nota también es de la foto: viaja con ella (Load/MarkMissing la acaban de borrar).
+        Note = snapshot.Note;
 
         // ÚLTIMO, después de los markers: prenderlo pide la generación con la zona que ya quedó
         // puesta. El clip arranca con el original (desde donde iba) y se pasa al generado cuando
@@ -651,11 +681,13 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         var loopEnabled = LoopEnabled;
         var pingPong = PingPong;
         var photoEffect = PhotoEffect;
+        var note = Note;
 
         Load(path);
 
-        // Re-vincular es "el mismo clip, en otro lado": el efecto elegido se conserva.
+        // Re-vincular es "el mismo clip, en otro lado": el efecto elegido y la nota se conservan.
         PhotoEffect = photoEffect;
+        Note = note;
         LoopStartMs = loopStart;
         LoopEndMs = loopEnd;
         LoopEnabled = loopEnabled;
@@ -709,6 +741,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         var loopEnd = LoopEndMs;
         var loopEnabled = LoopEnabled;
         var pingPong = PingPong;
+        var note = Note;
         var (trackZoom, trackStart) = (TrackZoom, TrackViewStartMs);
         var (imageZoom, centerX, centerY) = (ImageZoom, ImageCenterX, ImageCenterY);
 
@@ -726,6 +759,8 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         LoopStartMs = loopStart;
         LoopEndMs = loopEnd;
         LoopEnabled = loopEnabled;
+        // ⚠ La nota es del usuario, como los markers: partir o cerrar OTRO sector no la borra.
+        Note = note;
         // Ping-pong pedido pero todavía no activo (generando, o con error): se vuelve a pedir.
         PingPong = pingPong;
     }
@@ -787,6 +822,7 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         // lo vuelve a poner DESPUÉS, igual que hace con los markers.
         PingPong = false;
         PhotoEffect = PhotoEffect.None;
+        Note = null;
         ResetZoom();
         PingPongStatus = PingPongStatus.Off;
         PingPongError = null;
