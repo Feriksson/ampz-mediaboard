@@ -408,6 +408,27 @@ se ve de verdad (`FitRect`), en DIP (con escalado de Windows, `GetPosition` NO s
 - Regresión: `BoardProbe` 30 (puro + runtime). El crop real, el transform y la rueda sobre el HWND NO
   tienen prueba automática (humo a mano con DiagLog + PrintWindow).
 
+### Metadata de ComfyUI — lector (`Media/Comfy/`)
+
+Portado de ampz-mediatagger (Core + Infrastructure `Comfy`), **copiado**: sin referencia de proyecto,
+sin código compartido. Sin el exportador "guardar workflow en ComfyUI".
+- `ComfyMetadataReader.Read`: el formato por los PRIMEROS BYTES (⚠ nunca la extensión) → PNG
+  (`tEXt`/`zTXt`/`iTXt` antes del primer `IDAT`), JPEG/WebP (textos EXIF IFD0 `workflow:{json}` y `COM`),
+  MP4/MOV (`moov/udta/meta` mdta keys, `©cmt`, VideoHelperSuite), Matroska/WebM (`SimpleTag`,
+  `COMMENT`, `SeekHead` tras cluster de tamaño desconocido). Solo BCL, sin ffmpeg, con SEEK: nunca lee
+  los datos del media. Corrupto/cortado = sin grafo, jamás tira (`ComfyProbe` lo martilla).
+- `ComfyMetadata(Workflow, Prompt)`: texto JSON. Workflow = grafo del EDITOR (widgets POSICIONALES);
+  Prompt = grafo de la API (`id → class_type + inputs` con nombre).
+- ⚠ **NaN / Infinity**: ComfyUI (json de Python) los escribe PELADOS; `JsonDocument` los rechaza y
+  mediatagger perdía el grafo entero. `ComfyJson.Sanitize` los pasa a `null` FUERA de strings, solo si
+  el parseo estricto falló. Se pierde ese valor, no el grafo.
+- `ComfyMetadataCache`: lectura en el pool (`ReadAsync`), caché LRU de 64 por (ruta en mayúsculas,
+  tamaño, mtime). Nunca tira: errores a `ampz-crash.log` `[comfy]` + DiagLog `comfy error`; DiagLog
+  `comfy <archivo> workflow=… prompt=… Nms` por lectura real.
+- Regresión: `tools/ComfyProbe` (binarios sintéticos armados en memoria, portados de los tests de
+  mediatagger + NaN + caché). `dotnet run --project tools/ComfyProbe -- <archivos>` además relee
+  archivos reales (control a mano; nunca se copian al repo).
+
 ### ⚠ Nunca asignes valor local a una DP con binding OneWay
 
 Destruye el binding para siempre (bug: playhead clavado tras el primer click). `LoopTimeline` no es
@@ -656,6 +677,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 | `Layout/` | `LayoutNode`, `SplitNode`, `SectorNode` |
 | `Board/` | `BoardViewModel`, `BoardView`, `BoardTab`, `TabOrder`, `PinnedDock`, `RunOnce`, `PlayAll`, `Slideshow` |
 | `Media/` | `VlcEngine`, `MediaKind`, `PingPongMath`, `PingPongRenderer`, `PhotoEffect`, `WaveformMath`, `WaveformExtractor`, `PlaybackSpeed` |
+| `Media/Comfy/` | Lector de metadata de ComfyUI: `ComfyMetadataReader` (+ caché), lectores PNG/EXIF/MP4/Matroska, `ComfyJson` |
 | `Controls/` | `SectorView` (capa de render), `LoopTimeline`, `TimelineZoom`, `ImageZoom` |
 | `Persistence/` | `AppPaths`, `BoardStore`, `BoardFile` |
 | raíz | `App`, `MainWindow`, `DiagLog`, íconos |
@@ -664,7 +686,7 @@ Varios boards en varias ventanas es un caso de uso buscado. Instancias independi
 **Pruebas** (`tools/`):
 - Sondas `dotnet run`, salen 0/1: `LoopProbe` (binding del playhead), `BoardProbe` (swap, persistencia,
   ausente, distribuir, solo, master, pestañas, reorden, panel, ping-pong puro, expandir, correr una vez, slideshow, efecto de foto, audio, onda pura, zoom del track, zoom de la imagen, Espacio pausa todo, velocidad global, nota por sector), `RestartProbe` (reinicio
-  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio). `WarmupProbe` **mide**, no testea.
+  del loop y velocidad, toca VLC; `-- <clip>`), `PingPongProbe` (ffmpeg real: ping-pong y onda del audio), `ComfyProbe` (lector de ComfyUI sobre binarios sintéticos). `WarmupProbe` **mide**, no testea.
 - `test-*.ps1` contra la app corriendo: missing, loop, restart, close, tabs, tab-reorder, dock, audio,
   replace, pingpong, warmup, fullscreen, doubleclick, multi, boardfile. Código **2** = no se pudo medir
   (escritorio ocupado/bloqueado), no es verde ni rojo.
