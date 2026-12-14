@@ -49,6 +49,7 @@ internal static class Program
         OndaReducePicosSinPerderGolpes();
         ZoomDelTrackVentanaAlrededorDelCursor();
         ZoomDeLaImagenRecorteYTransform();
+        EspacioPausaTodoSinCortarLaCorrida();
 
         Console.WriteLine();
         Console.WriteLine(_fallos == 0 ? "=== TODO OK ===" : $"=== {_fallos} FALLO(S) ===");
@@ -1303,6 +1304,45 @@ internal static class Program
         otro.ImageZoom = 4;
         otro.Unload();
         Check("vaciar el sector suelta el zoom de la imagen", otro.ImageZoom == 1 && otro.ImageCenterY == 0.5);
+    }
+
+    private static void EspacioPausaTodoSinCortarLaCorrida()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 31. ESPACIO: PAUSAR / REANUDAR TODO, SIN CANCELAR \"CORRER UNA VEZ\" ===");
+
+        Check("si alguno suena, el Espacio pausa", PlayAll.ShouldPause([false, true, false]));
+        Check("si ninguno suena, reanuda", !PlayAll.ShouldPause([false, false]));
+        Check("sin objetivos no pausa", !PlayAll.ShouldPause([]));
+        Check("alcance sin reproductores (ausentes): no hace nada",
+            PlayAll.Toggle([SectorCon(@"D:\clips\p0.mp4", 0, 100, 100, false)]) is null);
+
+        // Corrida PREPARANDO (sin VLC queda ahi: BeginRunOnce sin player solo pone el estado).
+        var s = SectorCon(@"D:\clips\p1.mp4", 1000, 3000, 100, false);
+        s.BeginRunOnce();
+        Check("preparando la corrida cuenta como que suena (el Espacio la frena)", s.IsPlayingForAll);
+        s.PauseForAll();
+        Check("pausar todo NO cancela la corrida", s.IsRunningOnce);
+        Check("frenada: ya no cuenta como que suena (el proximo Espacio reanuda)", !s.IsPlayingForAll);
+        s.GoRunOnce();
+        Check("la largada con la corrida frenada: en curso pero QUIETA", s.IsRunningOnce && !s.IsPlaying);
+        s.ResumeForAll();
+        Check("reanudar todo tampoco la cancela", s.IsRunningOnce);
+        s.PauseForAll();
+        s.ResumeForAll();
+        Check("pausar y reanudar en plena corrida: sigue en curso (va a parar en B)", s.IsRunningOnce);
+
+        // Reanudar durante la preparacion suelta el freno: la largada lo despausa con los demas.
+        var t = SectorCon(@"D:\clips\p2.mp4", 0, 2000, 100, false);
+        t.BeginRunOnce();
+        t.PauseForAll();
+        t.ResumeForAll();
+        Check("reanudar antes de la largada suelta el freno", t.IsPlayingForAll && t.IsRunningOnce);
+
+        // Contraste: el play/pausa POR SECTOR si es el usuario tomando el control.
+        s.TogglePlay();
+        Check("el play/pausa del sector SI cancela la corrida", !s.IsRunningOnce);
+        Check("y sin corrida, IsPlayingForAll es el IsPlaying de siempre", s.IsPlayingForAll == s.IsPlaying);
     }
 
     /// <summary>Fraccion del board que ocupa una hoja: el producto de los ratios hasta la raiz.</summary>

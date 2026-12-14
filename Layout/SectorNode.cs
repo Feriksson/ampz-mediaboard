@@ -1271,6 +1271,15 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
         _runOnce = RunOnceState.Running;
         _runOnceAwaitOpen = false;
 
+        // Espacio (pausar todo) llegó durante la preparación: la corrida entra en curso pero se
+        // queda QUIETA en A. El Espacio siguiente (ResumeForAll) la larga, junto con los demás.
+        if (_runOnceHeld)
+        {
+            _runOnceHeld = false;
+            IsPlaying = false;
+            return;
+        }
+
         // Congelado (arrastre, pestaña de fondo, tapado por una expansión): arranca al descongelar.
         if (IsFrozen)
         {
@@ -1293,6 +1302,80 @@ public sealed partial class SectorNode : LayoutNode, IDisposable
     {
         _runOnce = RunOnceState.None;
         _runOnceAwaitOpen = false;
+        _runOnceHeld = false;
+    }
+
+    #endregion
+
+    #region Pausar / reanudar TODO (Espacio)
+
+    /// <summary>
+    /// Espacio llegó con la corrida todavía PREPARANDO: el clip ya está (o va a estar) pausado en
+    /// A, así que no hay nada que pausar en VLC — lo que hay que frenar es la LARGADA. GoRunOnce
+    /// lo lee y deja la corrida en curso pero quieta. Ver <see cref="PauseForAll"/>.
+    /// </summary>
+    private bool _runOnceHeld;
+
+    /// <summary>
+    /// ¿Cuenta como "reproduciendo" para la regla del Espacio? (algo suena → pausar todo).
+    /// Un sector PREPARANDO la corrida cuenta como que suena, salvo que ya lo hayan frenado: está a
+    /// punto de largar, y el Espacio apretado justo después de Ctrl+R se lee como "pará".
+    /// Lee solo el estado del nodo (lo refresca el Tick), así BoardProbe lo prueba sin VLC.
+    /// </summary>
+    public bool IsPlayingForAll => _runOnce == RunOnceState.Preparing ? !_runOnceHeld : IsPlaying;
+
+    /// <summary>
+    /// Pausa del Espacio "para todos". ⚠ NO es <see cref="TogglePlay"/>: aquél es el usuario
+    /// tomando el control de UN sector y cancela la corrida; éste es un "pará un momento" sobre
+    /// todo el board y la corrida SOBREVIVE — al reanudar sigue hasta B y se queda ahí.
+    /// ⚠ Un clip PENDIENTE no se toca: no tiene superficie todavía (bugs 1 y 6) y la vista lo
+    /// arranca sola cuando la tiene. Es el único que puede arrancar después de un "pausar todo".
+    /// </summary>
+    public void PauseForAll()
+    {
+        if (_runOnce == RunOnceState.Preparing)
+        {
+            _runOnceHeld = true;
+            return;
+        }
+
+        if (Player is not { } player || _pending is not null) return;
+        if (player.IsPlaying || IsPlaying) player.SetPause(true);
+        IsPlaying = false;
+    }
+
+    /// <summary>
+    /// Reanudar "para todos". El coordinador (Board/PlayAll) lo llama sobre todos en la MISMA
+    /// vuelta del Dispatcher: acá solo hay un SetPause(false) + reanclar, barato e inmediato, para
+    /// que salgan juntos — mismo criterio que la largada de la corrida (GoRunOnce).
+    /// Un clip terminado (Ended) va por <see cref="RestartFrom"/>, como el play de siempre.
+    /// </summary>
+    public void ResumeForAll()
+    {
+        if (_runOnce == RunOnceState.Preparing)
+        {
+            _runOnceHeld = false;   // la largada del coordinador lo despausa con los demás
+            return;
+        }
+
+        // Pendiente: lo arranca la vista con la superficie lista (bugs 1 y 6), nunca acá.
+        if (Player is not { } player || _pending is not null) return;
+
+        if (player.State is VLCState.Ended or VLCState.Stopped)
+        {
+            // Misma regla que TogglePlay; con la corrida en curso, desde su punto de largada.
+            RestartFrom(_runOnce == RunOnceState.Running ? _runOnceStartPlayMs
+                : _playbackPath is not null ? 0 : LoopEnabled ? LoopStartMs : 0);
+            return;
+        }
+
+        player.SetPause(false);
+        // El reloj de la extrapolación arranca ahora: el ancla de antes de la pausa es vieja y el
+        // primer Tick le sumaría el techo entero (un salto inventado que cerca de B dispara el loop).
+        Reanchor(_playMs);
+        _lastSeekTick = Environment.TickCount64;
+        _seekCooldownMs = ReseekCooldownMs;
+        IsPlaying = true;
     }
 
     #endregion

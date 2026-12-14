@@ -42,7 +42,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// El sector seleccionado de TODA la app: el del panel o el de la pestaña activa. Hay uno
-    /// solo (ver <see cref="OnBoardSelectionChanged"/>), así Espacio, A/B, L y Ctrl+V saben a
+    /// solo (ver <see cref="OnBoardSelectionChanged"/>), así A/B, L, F y Ctrl+V saben a
     /// quién hablarle viva donde viva.
     /// </summary>
     private SectorNode? SelectedSector => _dock.Board.Selected ?? Board.Selected;
@@ -1324,7 +1324,7 @@ public partial class MainWindow : Window
     /// </summary>
     private static readonly KeyValuePair<string, string>[] ShortcutHelp =
     [
-        new("Espacio", "Play / pausa del sector seleccionado"),
+        new("Espacio", "Pausar / reanudar TODOS los clips (pestaña + panel; no corta “correr una vez”)"),
         new("A / B", "Marker de inicio / fin en el playhead"),
         new("L", "Prender / apagar loop"),
         new("P", "Loop ida y vuelta"),
@@ -1561,17 +1561,21 @@ public partial class MainWindow : Window
                 SalirDePantallaCompleta();
                 e.Handled = true;
                 return;
+
+            // Espacio = pausar / reanudar TODO lo visible (pestaña activa + panel), no el sector
+            // seleccionado (decisión del usuario; el ▶ de cada sector sigue siendo por sector). Va
+            // antes del guard: tiene que andar sin nada seleccionado. NO cancela "correr todo una
+            // vez": ver Board/PlayAll y SectorNode.PauseForAll.
+            case Key.Space:
+                PlayAll.Toggle(RunOnce.Scope(Board, _dock.Board));
+                e.Handled = true;
+                return;
         }
 
         if (SelectedSector is not { } sector) return;
 
         switch (e.Key)
         {
-            case Key.Space:
-                sector.TogglePlay();
-                e.Handled = true;
-                break;
-
             // A y B fijan los markers DONDE ESTÁ EL PLAYHEAD. Es el flujo real de marcar una
             // zona: mirás el clip, y en el momento exacto apretás la tecla. Buscar el frame
             // arrastrando el marker a ojo es mucho más lento y mucho menos preciso.
